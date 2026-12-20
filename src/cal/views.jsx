@@ -84,8 +84,11 @@ function useFillHeight(ref, min, deps) {
       setH(Math.max(min, Math.round(window.innerHeight - Math.max(0, r.top))));
     };
     measure();
+    // Offline-Hinweis kann oben ein-/ausgeblendet werden -> neu messen
+    const later = () => requestAnimationFrame(measure);
     window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
+    window.addEventListener("ctc:sync", later);
+    return () => { window.removeEventListener("resize", measure); window.removeEventListener("ctc:sync", later); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
   return h;

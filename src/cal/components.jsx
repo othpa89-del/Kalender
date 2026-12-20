@@ -7,7 +7,7 @@ import {
   Search, Plus, X, Check, ChevronLeft, ChevronRight, ChevronDown, Sun, Moon, CalendarDays,
   BriefcaseBusiness, ListChecks, SlidersHorizontal, Download, Bell, MapPin, Users, Repeat, Clock,
   Flag, Sparkles, Trash2, RefreshCw, LogOut, Settings, Save, Lock, Tag, Paperclip, Navigation,
-  ArrowUpDown, Minus, Ellipsis, Upload, ArrowUp, ArrowDown, CheckCheck, User, Store, SunMoon, Pencil, MessageCircle, ShoppingCart,
+  ArrowUpDown, Minus, Ellipsis, Upload, ArrowUp, ArrowDown, CheckCheck, User, Store, SunMoon, Pencil, MessageCircle, ShoppingCart, CloudOff,
 } from "lucide-react";
 import { priorityById, occTimeLabel, eventColor, WEEKDAYS, parseISODate } from "./data.js";
 
@@ -43,7 +43,7 @@ const ICONS = {
   users: Users, repeat: Repeat, clock: Clock, flag: Flag, sparkles: Sparkles, trash: Trash2, refresh: RefreshCw,
   logout: LogOut, settings: Settings, save: Save, lock: Lock, tag: Tag, clip: Paperclip, nav: Navigation,
   sort: ArrowUpDown, minus: Minus, more: Ellipsis, up: ArrowUp, down: ArrowDown, checkAll: CheckCheck,
-  user: User, store: Store, edit: Pencil, comment: MessageCircle, cart: ShoppingCart,
+  user: User, store: Store, edit: Pencil, comment: MessageCircle, cart: ShoppingCart, cloudOff: CloudOff,
 };
 export function Icon({ name, size = 20, stroke = 2, style }) {
   const C = ICONS[name];

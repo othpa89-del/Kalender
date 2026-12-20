@@ -4,6 +4,7 @@ import { createClient } from "@supabase/supabase-js";
 import App from "./App.jsx";
 import Login from "./Login.jsx";
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from "./config.js";
+import { createOfflineStore } from "./offline.js";
 
 // "Angemeldet bleiben": Bei aktiviertem Flag wird die Session in localStorage
 // gespeichert (bleibt dauerhaft erhalten), sonst nur in sessionStorage (gilt bis
@@ -36,61 +37,32 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
 });
 
 // ---------------------------------------------------------------------------
-//  Cloud-Speicher (Supabase) als Ersatz für die Claude-interne window.storage.
-//  Jede Zeile gehört dem angemeldeten Nutzer (user_id). Über Realtime werden
-//  Änderungen an alle Geräte desselben Kontos live verteilt.
+//  Speicher: Gerät (offline) + Cloud (Supabase). Jede Zeile gehört dem
+//  angemeldeten Nutzer (user_id). Lesen kommt vom Gerät, Änderungen werden
+//  in eine Warteschlange gelegt und gesendet, sobald Netz da ist. Über
+//  Realtime werden Änderungen an alle Geräte desselben Kontos verteilt.
 // ---------------------------------------------------------------------------
 let currentUserId = null;
+const offlineStore = createOfflineStore(supabase);
+window.storage = offlineStore.storage;
+window.kalSync = { status: offlineStore.status, now: () => offlineStore.reconnect(true) };
 
-window.storage = {
-  async get(key) {
-    if (!currentUserId) return null;
-    const { data, error } = await supabase
-      .from("kv").select("value")
-      .eq("user_id", currentUserId).eq("key", key).maybeSingle();
-    if (error) throw error;
-    return data ? { key, value: data.value } : null;
-  },
-  async set(key, value) {
-    if (!currentUserId) throw new Error("Nicht angemeldet");
-    const { error } = await supabase.from("kv").upsert(
-      { user_id: currentUserId, key, value, updated_at: new Date().toISOString() },
-      { onConflict: "user_id,key" }
-    );
-    if (error) throw error;
-    return { key, value };
-  },
-  async delete(key) {
-    if (!currentUserId) return { key, deleted: true };
-    await supabase.from("kv").delete().eq("user_id", currentUserId).eq("key", key);
-    return { key, deleted: true };
-  },
-  async list(prefix = "") {
-    if (!currentUserId) return { keys: [] };
-    const { data } = await supabase.from("kv").select("key").eq("user_id", currentUserId);
-    return { keys: (data || []).map((r) => r.key).filter((k) => k.startsWith(prefix)) };
-  },
-  // Alle Zeilen mit gemeinsamem Präfix in EINER Abfrage (für Sammlungen, die
-  // pro Element als eigene Zeile gespeichert werden -> robuste Mehrgeräte-Sync).
-  async getAll(prefix = "") {
-    if (!currentUserId) return { items: [] };
-    let q = supabase.from("kv").select("key,value").eq("user_id", currentUserId);
-    if (prefix) q = q.like("key", `${prefix}%`);
-    // Nach key sortieren: ohne ORDER BY ist die Zeilenreihenfolge nicht garantiert
-    // und würde sich je Gerät/Neuladen unterscheiden.
-    const { data, error } = await q.order("key", { ascending: true });
-    if (error) throw error;
-    return { items: (data || []).map((r) => ({ key: r.key, value: r.value })) };
-  },
-};
-
-// --- Realtime: Änderungen -> App benachrichtigen (entprellt) ---
-let channel = null;
-let debounce = null;
-function notifyRemote() {
-  clearTimeout(debounce);
-  debounce = setTimeout(() => window.dispatchEvent(new CustomEvent("ctc:remote")), 150);
+// Gespeicherte Anmeldung direkt lesen: Ohne Netz kann Supabase ein
+// abgelaufenes Zugriffstoken nicht erneuern und meldet „keine Sitzung" –
+// die App soll dann trotzdem mit den Gerätedaten starten.
+const AUTH_KEY = `sb-${new URL(SUPABASE_URL).hostname.split(".")[0]}-auth-token`;
+function storedSession() {
+  try {
+    const raw = rememberStorage.getItem(AUTH_KEY);
+    if (!raw) return null;
+    const s = JSON.parse(raw);
+    const user = s && (s.user || (s.currentSession && s.currentSession.user));
+    return user && user.id ? { ...s, user } : null;
+  } catch { return null; }
 }
+
+// --- Realtime: Änderungen in der Cloud -> Gerät abgleichen -> App ---
+let channel = null;
 function subscribeRealtime(token) {
   unsubscribeRealtime();
   if (token) supabase.realtime.setAuth(token);
@@ -98,7 +70,7 @@ function subscribeRealtime(token) {
     .channel("kv-sync")
     .on("postgres_changes",
       { event: "*", schema: "public", table: "kv", filter: `user_id=eq.${currentUserId}` },
-      () => notifyRemote())
+      () => offlineStore.remoteChanged())
     .subscribe();
 }
 function unsubscribeRealtime() {
@@ -116,12 +88,17 @@ function Root() {
   // im Effect gesetzt, lädt App beim Öffnen mit user_id=null und die
   // Cloud-Daten erscheinen "weg". Hier ist die id garantiert vorher gesetzt.
   currentUserId = session?.user?.id || null;
+  offlineStore.init(currentUserId);
 
   useEffect(() => {
     const { data: sub } = supabase.auth.onAuthStateChange((e, s) => {
       if (e === "PASSWORD_RECOVERY") setRecovery(true);
-      setSession(s);
+      if (s || e === "SIGNED_OUT") setSession(s || null);
+      else setSession((cur) => cur || storedSession() || null); // offline: gespeicherte Anmeldung
     });
+    // Ohne Netz versucht Supabase bis zu ~30 s, das Token zu erneuern –
+    // so lange nicht warten, wenn eine Anmeldung gespeichert ist.
+    const quick = setTimeout(() => setSession((cur) => (cur === undefined ? storedSession() || undefined : cur)), 2000);
 
     // Reset-Link auswerten: type=recovery, ?code=… (PKCE) und Fehler sichtbar machen
     (async () => {
@@ -142,16 +119,18 @@ function Root() {
         setAuthNotice(e?.message || String(e));
       } finally {
         const { data } = await supabase.auth.getSession();
-        setSession(data.session);
+        setSession(data.session || storedSession() || null);
       }
     })();
 
-    return () => sub.subscription.unsubscribe();
+    return () => { clearTimeout(quick); sub.subscription.unsubscribe(); };
   }, []);
 
   useEffect(() => {
-    if (session) subscribeRealtime(session.access_token);
-    else unsubscribeRealtime();
+    if (session) {
+      subscribeRealtime(session.access_token);
+      offlineStore.reconnect(true); // Warteschlange senden + abgleichen
+    } else unsubscribeRealtime();
   }, [session]);
 
   if (session === undefined) {

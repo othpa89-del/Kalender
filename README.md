@@ -34,6 +34,11 @@ Laptops – live. Läuft als installierbare Web-App (PWA) auf iOS, Android und i
   Morgen · Diese Woche · Später · Ohne Datum; Wischen zum Erledigen/Löschen.
 - **💡 Notizen** (Nice to know) und **🍵 Gossip** mit Rubriken/Level, Filtern
   und Kommentaren.
+- **Offline nutzbar:** Alle Daten liegen zusätzlich auf dem Gerät. Die App
+  startet sofort, auch im Funkloch oder Flugmodus; Änderungen werden
+  gespeichert und automatisch gesendet, sobald wieder Netz da ist (Hinweis
+  „Offline · n Änderungen warten"). Beim allerersten Start auf einem Gerät wird
+  einmal Internet benötigt.
 - **Pro Gerät:** „Ich bin …" (Patrick/Nadja) und Darstellung
   (Automatisch/Hell/Dunkel) gelten nur für das jeweilige Gerät.
 - **Benachrichtigungen:** Termin-Erinnerungen und Hinweis bei neuen Einträgen

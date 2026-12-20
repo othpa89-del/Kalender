@@ -157,6 +157,8 @@ export default function App({ onSignOut }) {
   const undoTimer = useRef(null);
   const undoFnRef = useRef(null);
   const [kbd, setKbd] = useState(false);       // Bildschirmtastatur offen -> Tab-Leiste weg
+  // Offline-Status aus dem Gerätespeicher (main.jsx / offline.js)
+  const [sync, setSync] = useState(() => (window.kalSync ? window.kalSync.status() : { offline: false, pending: 0, lastSync: 0 }));
   // letzter persistierter Stand (für Diff-Persistenz pro Element)
   const eventsRef = useRef([]);
   const tasksRef = useRef([]);
@@ -199,6 +201,19 @@ export default function App({ onSignOut }) {
     clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(null), 3200);
   }, []);
+
+  useEffect(() => {
+    let wasOffline = false;
+    const h = (e) => {
+      const d = e.detail || {};
+      setSync(d);
+      // zurück online und alles gesendet -> kurze Bestätigung
+      if (wasOffline && !d.offline && !d.pending) flash("Wieder online – alles synchronisiert");
+      wasOffline = !!d.offline;
+    };
+    window.addEventListener("ctc:sync", h);
+    return () => window.removeEventListener("ctc:sync", h);
+  }, [flash]);
 
   const showUndo = useCallback((msg, fn) => {
     undoFnRef.current = fn;
@@ -341,7 +356,8 @@ export default function App({ onSignOut }) {
 
   // ---------- Realtime: bei Remote-Änderung neu laden ----------
   useEffect(() => {
-    const h = async () => {
+    const h = async (e) => {
+      const silent = !!(e && e.detail && e.detail.silent); // Abgleich nach Offline/Start: keine Hinweise
       const [u, a, ty, st] = await Promise.all([
         loadJSON(K_USERS, null), loadJSON(K_AREAS, null), loadJSON(K_TYPES, null), loadJSON(K_SETTINGS, null),
       ]);
@@ -357,9 +373,11 @@ export default function App({ onSignOut }) {
       if (u && u.length) setUsers(u);
       if (a && a.length) setAreas(a);
       if (ty && ty.length) setTypes(ty);
-      notifyNew(eventsRef.current, ev, { sg: "Termin", pl: "Termine", icon: "📅" }, (x) => x.creatorId);
-      notifyNew(tasksRef.current, tk, { sg: "Aufgabe", pl: "Aufgaben", icon: "✅" }, (x) => x.addedBy);
-      notifyNew(gossipRef.current, go, { sg: "Gossip", pl: "Gossip-Einträge", icon: "🍵" }, (x) => x.addedBy);
+      if (!silent) {
+        notifyNew(eventsRef.current, ev, { sg: "Termin", pl: "Termine", icon: "📅" }, (x) => x.creatorId);
+        notifyNew(tasksRef.current, tk, { sg: "Aufgabe", pl: "Aufgaben", icon: "✅" }, (x) => x.addedBy);
+        notifyNew(gossipRef.current, go, { sg: "Gossip", pl: "Gossip-Einträge", icon: "🍵" }, (x) => x.addedBy);
+      }
       eventsRef.current = ev; setEvents(ev);
       tasksRef.current = tk; setTasks(tk);
       shoppingRef.current = sh; setShopping(sh);
@@ -640,7 +658,7 @@ export default function App({ onSignOut }) {
             <>
               <div style={{ fontSize: 34 }}>⚠️</div>
               <div style={{ fontWeight: 750, fontSize: 19 }}>Daten konnten nicht geladen werden</div>
-              <div style={{ fontSize: 15, color: t.muted, maxWidth: 320 }}>Bitte Internetverbindung prüfen. Deine Daten sind sicher in der Cloud – es wurde nichts verändert.</div>
+              <div style={{ fontSize: 15, color: t.muted, maxWidth: 320 }}>Bitte Internetverbindung prüfen. Beim ersten Start auf diesem Gerät wird einmal Internet benötigt – danach funktioniert die App auch offline. Deine Daten sind sicher in der Cloud.</div>
               <Btn t={t} kind="primary" onClick={() => window.location.reload()}>Erneut versuchen</Btn>
             </>
           ) : (
@@ -725,6 +743,24 @@ export default function App({ onSignOut }) {
             ? `8px max(24px, env(safe-area-inset-right)) ${fill ? 0 : 40}px max(24px, env(safe-area-inset-left))`
             : `calc(env(safe-area-inset-top) + 14px) max(16px, env(safe-area-inset-right)) ${fill ? "0px" : "calc(110px + env(safe-area-inset-bottom))"} max(16px, env(safe-area-inset-left))`,
         }}>
+          {/* Offline-Hinweis */}
+          {sync.offline && (
+            <div role="status" className="glass fade-up" style={{
+              display: "flex", alignItems: "center", gap: 10, borderRadius: 18, padding: "8px 8px 8px 14px", marginBottom: 12,
+              fontSize: 14, color: t.text, maxWidth: wide ? 560 : undefined,
+            }}>
+              <span style={{ color: t.muted, display: "grid", flex: "none" }}><Icon name="cloudOff" size={19} /></span>
+              <span style={{ flex: 1, minWidth: 0, lineHeight: 1.3 }}>
+                <b>Offline</b>
+                <span style={{ color: t.muted }}> · {sync.pending ? `${sync.pending} ${sync.pending === 1 ? "Änderung wartet" : "Änderungen warten"}` : "Änderungen werden später gesendet"}</span>
+              </span>
+              <button onClick={() => window.kalSync && window.kalSync.now()} style={{
+                flex: "none", minHeight: 36, padding: "0 12px", borderRadius: 999, border: "none", background: "transparent",
+                color: t.accentText, fontWeight: 650, fontSize: 14, fontFamily: "inherit", cursor: "pointer",
+              }}>Erneut</button>
+            </div>
+          )}
+
           {/* ================= HEUTE ================= */}
           {tab === "heute" && (
             <>
@@ -915,7 +951,12 @@ export default function App({ onSignOut }) {
                   <Row t={t} danger label="Abmelden" last onClick={() => { if (window.confirm("Wirklich abmelden?")) onSignOut(); }} style={{ justifyContent: "center", textAlign: "center" }} />
                 </Group>
               )}
-              <div style={{ textAlign: "center", fontSize: 12, color: t.faint, marginTop: 8 }}>© Copyright by Patrick Thorn · v{__APP_VERSION__}</div>
+              <div style={{ textAlign: "center", fontSize: 12, color: t.faint, marginTop: 8, lineHeight: 1.5 }}>
+                {sync.offline ? "Offline" : "Offline nutzbar"}
+                {sync.lastSync ? ` · zuletzt abgeglichen ${new Date(sync.lastSync).toLocaleString("de-AT", { day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" })}` : ""}
+                {sync.pending ? ` · ${sync.pending} warten` : ""}
+                <br />© Copyright by Patrick Thorn · v{__APP_VERSION__}
+              </div>
             </>
           )}
         </Modal>
