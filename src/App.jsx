@@ -891,7 +891,7 @@ export default function App({ onSignOut }) {
                 }}><Icon name="chevronLeft" size={20} />Kalender</button>
               )}
               <LargeTitle t={t} title="Arbeit" sub={wide ? "AAA · Eurowings · Flug · Meeting · Simulator" : null}
-                right={<><CircleBtn t={t} label="Dienstplan importieren (ICS)" onClick={() => setRosterOpen(true)}><Icon name="download" size={19} /></CircleBtn>{globalBtns}</>} />
+                right={<><CircleBtn t={t} label="Dienstplan importieren (PDF/ICS)" onClick={() => setRosterOpen(true)}><Icon name="download" size={19} /></CircleBtn>{globalBtns}</>} />
               <div style={{ marginTop: 14 }}>
                 <WorkView t={t} ctx={ctx} events={events} mode={workMode} setMode={setWorkMode} wide={wide} bottomPad={bottomPad}
                   onSelect={openEvent} onPickDay={openDay} onCreateAt={openNewAt} />
@@ -1018,7 +1018,7 @@ export default function App({ onSignOut }) {
             <>
               <GroupLabel t={t}>Termine & Daten</GroupLabel>
               <Group t={t}>
-                <Row t={t} icon={<Icon name="download" size={17} />} iconBg="#2FB57F" label="Dienstplan importieren (ICS)" onClick={() => { setSheet(null); setRosterOpen(true); }} />
+                <Row t={t} icon={<Icon name="download" size={17} />} iconBg="#2FB57F" label="Dienstplan importieren (PDF/ICS)" onClick={() => { setSheet(null); setRosterOpen(true); }} />
                 <Row t={t} icon={<Icon name="upload" size={17} />} iconBg="#3D6BFF" label="Kalender exportieren (ICS)" onClick={exportICS} />
                 <Row t={t} icon={<Icon name="save" size={17} />} iconBg="#8E8E93" label="Backup speichern (JSON)" onClick={exportJSON} />
                 <Row t={t} icon={<Icon name="refresh" size={17} />} iconBg="#FF9F0A" label="Backup wiederherstellen" last onClick={() => fileInputRef.current?.click()} />
@@ -1060,14 +1060,20 @@ export default function App({ onSignOut }) {
       )}
       {adminOpen && <Admin t={t} ctx={ctx} onClose={() => setAdminOpen(false)} />}
       {rosterOpen && (
-        <RosterImport t={t} events={events} areas={areas} onClose={() => setRosterOpen(false)}
+        <RosterImport t={t} events={events} areas={areas} deadlines={deadlines} activeUserId={activeUserId}
+          onClose={() => setRosterOpen(false)}
           blank={() => blankEvent({ activeUserId })}
-          onApply={(next, n) => {
-            const prev = eventsRef.current;
+          onApply={(next, n, nextDl, nChecks) => {
+            const prev = eventsRef.current, prevDl = deadlinesRef.current;
             persist.events(next);
+            if (nextDl) persist.deadlines(nextDl);
             setRosterOpen(false);
-            const parts = [n.neu && `${n.neu} neu`, n.geaendert && `${n.geaendert} aktualisiert`, n.entfaellt && `${n.entfaellt} entfernt`].filter(Boolean);
-            showUndo(`Dienstplan: ${parts.join(", ") || "keine Änderungen"}`, () => persist.events(prev));
+            const parts = [n.neu && `${n.neu} neu`, n.geaendert && `${n.geaendert} aktualisiert`, n.entfaellt && `${n.entfaellt} entfernt`,
+              nChecks && `${nChecks} ${nChecks === 1 ? "Frist" : "Fristen"}`].filter(Boolean);
+            showUndo(`Dienstplan: ${parts.join(", ") || "keine Änderungen"}`, () => {
+              persist.events(prev);
+              if (nextDl) persist.deadlines(prevDl);
+            });
           }} />
       )}
       {confirmDel && (

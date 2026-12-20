@@ -4,7 +4,7 @@ Gemeinsamer **Familien- und Business-Kalender** mit Terminen und Aufgaben und
 **Echtzeit-Synchronisation** über Supabase. Dieselben Daten auf iPhone, iPad und
 Laptops – live. Läuft als installierbare Web-App (PWA) auf iOS, Android und im Browser.
 
-## ✨ Funktionen (v2.2 – helles „Glass"-Design, für iPhone optimiert)
+## ✨ Funktionen (v2.3 – helles „Glass"-Design, für iPhone optimiert)
 
 - **Bereiche:** **Heute** · **Kalender** · **Einkauf** · **Listen** (am iPad
   zusätzlich **Arbeit**, am iPhone über den Kalender erreichbar). Auf dem iPhone
@@ -23,7 +23,15 @@ Laptops – live. Läuft als installierbare Web-App (PWA) auf iOS, Android und i
 - **Farben nach Kategorie:** Eurowings/Flug/Simulator · AAA · Meeting · Privat
   (Legende unter dem Kalender).
 - **Arbeit:** Liste nach Kalenderwoche mit Anzahl und **Stunden-Summe**, Filter
-  je Kategorie, Kommend/Vergangen, wahlweise Woche/Monat; Dienstplan-Import (ICS).
+  je Kategorie, Kommend/Vergangen, wahlweise Woche/Monat.
+- **Dienstplan-Import (PDF):** monatlichen Eurowings-Dienstplan („Individual duty
+  plan" aus NetLine/Crew) hochladen – ein Eintrag je Diensttag mit Dienstbeginn/-ende,
+  Positionierung (DH), Hotel und Dienstzeit, Icon je Tätigkeit (💻 CBT, 👥 Seminar/
+  Meeting, 🎓 Kurs, 🛫 Sim, ✈️ Positionierung), Kategorie immer Eurowings. Off-Tage
+  und Abwesenheiten entfallen. Erneuter Import aktualisiert geänderte und entfernt
+  gestrichene Dienste. Gültigkeiten (Medical, OPC, FCL Check …) lassen sich als
+  Fristen übernehmen und werden danach jeden Monat mitaktualisiert. Das PDF wird
+  nur im Browser gelesen, Crew-Namen werden nicht übernommen. Alternativ ICS-Import.
 - **Termin in einem Satz:** „Zahnarzt Di 9:30" oder „Elternabend 14.1. 19 Uhr"
   wird erkannt und mit einem Tipp übernommen. Dazu Vorlagen, Wiederholung,
   Erinnerung, Teilnehmer, Ort/Adresse mit Karten-Links, Anhänge, Sperre,
@@ -64,7 +72,7 @@ Laptops – live. Läuft als installierbare Web-App (PWA) auf iOS, Android und i
 > in der Cloud und **synchronisieren live über alle Geräte** (gleicher Account).
 
 ## Tech-Stack
-React 18 + Vite 5 · PWA (`vite-plugin-pwa`) · Supabase (Postgres `kv` + Realtime, RLS je `user_id`).
+React 18 + Vite 5 · PWA (`vite-plugin-pwa`) · Supabase (Postgres `kv` + Realtime, RLS je `user_id`) · pdf.js (Dienstplan-PDF, wird erst beim Import geladen).
 
 ## Einrichtung
 

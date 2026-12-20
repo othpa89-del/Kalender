@@ -34,8 +34,25 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ["**/*.{js,css,html,png,ico,svg,woff2}"],
+        // PDF-Leser (Dienstplan-Import, ~1,8 MB) nicht bei jedem Update vorladen,
+        // sondern beim ersten Import holen und dann zwischenspeichern.
+        globIgnores: ["**/pdf-*.js", "**/pdf.worker*"],
+        runtimeCaching: [{
+          urlPattern: /\/assets\/pdf[-.][^/]*\.js$/,
+          handler: "CacheFirst",
+          options: { cacheName: "pdf-reader", expiration: { maxEntries: 6 } }
+        }],
         navigateFallback: null
       }
     })
-  ]
+  ],
+  build: {
+    rollupOptions: {
+      output: {
+        // pdf.js-Worker als .js ausliefern (sicherer JS-MIME-Typ auf GitHub Pages)
+        assetFileNames: (info) => (info.name && /\.mjs$/.test(info.name)
+          ? "assets/[name]-[hash].js" : "assets/[name]-[hash][extname]")
+      }
+    }
+  }
 });

@@ -136,6 +136,11 @@ export const WORK_CATEGORIES = [
 const noVS = (s) => String(s || "").replace(/\uFE0F/g, "");
 export function workCategoryOf(ev) {
   if (!ev) return null;
+  // Fest zugeordnet (z. B. Dienstplan-Import): Kategorie unabhängig vom Icon
+  if (ev.workCat) {
+    const fixed = WORK_CATEGORIES.find((c) => c.id === ev.workCat);
+    if (fixed) return fixed;
+  }
   const icon = noVS(ev.icon);
   if (icon) {
     const byIcon = WORK_CATEGORIES.find((c) => noVS(c.icon) === icon);
