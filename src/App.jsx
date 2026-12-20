@@ -25,6 +25,7 @@ import { Shopping } from "./cal/Shopping.jsx";
 import { NiceToKnow } from "./cal/NiceToKnow.jsx";
 import { Gossip } from "./cal/Gossip.jsx";
 import { RosterImport } from "./cal/RosterImport.jsx";
+import { updateAndReload } from "./swUpdate.js";
 import { Deadlines } from "./cal/Deadlines.jsx";
 import { Birthdays, BirthdaySheet } from "./cal/Birthdays.jsx";
 
@@ -221,6 +222,14 @@ export default function App({ onSignOut }) {
     window.addEventListener("ctc:sync", h);
     return () => window.removeEventListener("ctc:sync", h);
   }, [flash]);
+
+  // Neue App-Version: automatisch laden bzw. Hinweis zeigen
+  const [updateReady, setUpdateReady] = useState(() => !!window.__ctcUpdateReady);
+  useEffect(() => {
+    const h = () => setUpdateReady(true);
+    window.addEventListener("ctc:update-ready", h);
+    return () => window.removeEventListener("ctc:update-ready", h);
+  }, []);
 
   const showUndo = useCallback((msg, fn) => {
     undoFnRef.current = fn;
@@ -661,15 +670,9 @@ export default function App({ onSignOut }) {
   }
   function goToday() { setCursor(todayISO()); }
 
-  async function reloadApp() {
+  function reloadApp() {
     flash("Wird aktualisiert …");
-    try {
-      if ("serviceWorker" in navigator) {
-        const regs = await navigator.serviceWorker.getRegistrations();
-        await Promise.all(regs.map((r) => r.update()));
-      }
-    } catch { /* egal – trotzdem neu laden */ }
-    setTimeout(() => window.location.reload(), 250);
+    updateAndReload();
   }
   async function requestNotifications() {
     if (!("Notification" in window)) { flash("Benachrichtigungen werden hier nicht unterstützt.", "warn"); return; }
@@ -1104,6 +1107,19 @@ export default function App({ onSignOut }) {
           <button onClick={doUndo} style={{
             ...accentFill, color: "#fff", borderRadius: 14, padding: "0 16px", minHeight: 42, fontSize: 14.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", flex: "none",
           }}>Rückgängig</button>
+        </div>
+      )}
+      {updateReady && !undo && (
+        <div role="status" className="glass fade-up" style={{
+          position: "fixed", left: 0, right: 0, margin: "0 auto", width: "max-content",
+          bottom: `calc(${(wide ? 24 : kbd ? 16 : 96) + (toast ? 58 : 0)}px + env(safe-area-inset-bottom))`, zIndex: 440,
+          background: t.glassSheet, color: t.text, borderRadius: 20, padding: "6px 6px 6px 18px",
+          display: "flex", alignItems: "center", gap: 14, maxWidth: "calc(100vw - 32px)",
+        }}>
+          <span style={{ fontSize: 15, fontWeight: 650, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>Neue Version verfügbar</span>
+          <button onClick={() => window.location.reload()} style={{
+            ...accentFill, color: "#fff", borderRadius: 14, padding: "0 16px", minHeight: 42, fontSize: 14.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", flex: "none",
+          }}>Neu laden</button>
         </div>
       )}
     </div>

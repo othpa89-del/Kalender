@@ -5,6 +5,13 @@ import App from "./App.jsx";
 import Login from "./Login.jsx";
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from "./config.js";
 import { createOfflineStore } from "./offline.js";
+import { watchForUpdates } from "./swUpdate.js";
+
+// Neue App-Version gleich beim Start beobachten (auch vor dem Login)
+watchForUpdates(() => {
+  window.__ctcUpdateReady = true;
+  window.dispatchEvent(new Event("ctc:update-ready"));
+});
 
 // "Angemeldet bleiben": Bei aktiviertem Flag wird die Session in localStorage
 // gespeichert (bleibt dauerhaft erhalten), sonst nur in sessionStorage (gilt bis
