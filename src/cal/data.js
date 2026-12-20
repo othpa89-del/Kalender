@@ -571,38 +571,166 @@ export function downloadFile(filename, content, mime = "text/plain") {
 }
 
 // =====================================================================
-//  Theme-Token (Dunkelblau, Dark Mode Standard)
+//  Theme-Token – „Glass"-Look (angelehnt an Apples Liquid Glass)
+//  Flächen sind halbtransparent über einem dezenten Farbverlauf (aurora).
+//  surfaceSolid = deckende Variante für Farbmischungen (mixHex) und Menüs.
 // =====================================================================
 export function theme(mode) {
   const dark = mode !== "light";
-  const NAVY = "#16233F";       // Dunkelblau (Header/Navigation)
+  const NAVY = "#16233F";
   const NAVY_DEEP = "#0E1A33";
-  const ACCENT = "#2E5BFF";     // Akzentblau
+  const ACCENT = "#3D6BFF";
   if (dark) {
     return {
       mode: "dark",
       navy: NAVY, navyDeep: NAVY_DEEP, accent: ACCENT,
-      bg: "#0B1426", surface: "#15233F", surface2: "#1C2D4E",
-      header: NAVY, text: "#E8EDF6", muted: "#9DB0CE", faint: "#8FA3C4",
-      border: "#2A3C5E", borderSoft: "#223150",
-      input: "#0F1C33", chip: "#1C2D4E", shadow: "0 10px 30px rgba(0,0,0,.45)",
-      todayBg: "rgba(46,91,255,.16)",
-      // Akzent als SCHRIFTfarbe: das kräftige Blau ist auf Dunkel zu kontrastarm
-      accentText: "#7FA0FF",
-      // Karten: im Dunkelmodus Rand behalten (Schatten wirken dort kaum)
-      cardBorder: "#2A3C5E", cardShadow: "0 1px 2px rgba(0,0,0,.25)",
+      bg: "#060B18", surfaceSolid: "#121B30",
+      aurora: "radial-gradient(ellipse 80% 45% at 8% -5%, rgba(46,91,255,.50), transparent 70%)," +
+        "radial-gradient(ellipse 65% 40% at 105% 30%, rgba(214,31,105,.26), transparent 70%)," +
+        "radial-gradient(ellipse 75% 40% at 15% 105%, rgba(20,170,150,.24), transparent 70%), #060B18",
+      surface: "rgba(255,255,255,.065)", surface2: "rgba(255,255,255,.10)",
+      header: NAVY, text: "#F3F6FC", muted: "rgba(232,238,250,.66)", faint: "rgba(232,238,250,.48)",
+      border: "rgba(255,255,255,.12)", borderSoft: "rgba(255,255,255,.07)",
+      input: "rgba(255,255,255,.07)", chip: "rgba(255,255,255,.09)", shadow: "0 18px 50px rgba(0,0,0,.55)",
+      todayBg: "rgba(61,107,255,.10)",
+      accentText: "#8EAAFF",
+      cardBorder: "rgba(255,255,255,.10)", cardShadow: "inset 0 1px 0 rgba(255,255,255,.06)",
+      // Glas für schwebende Elemente (Tab-Leiste, Knöpfe, Sheets)
+      glass: "linear-gradient(180deg, rgba(255,255,255,.13), rgba(255,255,255,.06))",
+      glassSheet: "rgba(20,28,48,.80)",
+      glassBorder: "rgba(255,255,255,.15)", glassHi: "rgba(255,255,255,.26)",
+      glassShadow: "0 10px 34px rgba(0,0,0,.45)",
+      segOn: "rgba(255,255,255,.17)",
+      // Kategorie-Farben (Farbe = Bereich): Eurowings/Flug · AAA · Meeting · Privat
+      cEw: "#F0508A", cAaa: "#5B8CFF", cMeet: "#A78BFA", cPri: "#3FCF9E",
+      danger: "#FF5A5F", weekend: "#FF7A9C",
     };
   }
   return {
     mode: "light",
     navy: NAVY, navyDeep: NAVY_DEEP, accent: ACCENT,
-    bg: "#EEF2F8", surface: "#FFFFFF", surface2: "#F4F7FC",
-    header: NAVY, text: "#152238", muted: "#5A6B86", faint: "#57647F",
-    border: "#D9E1EE", borderSoft: "#E7EDF6",
-    input: "#FFFFFF", chip: "#EEF2FA", shadow: "0 10px 30px rgba(20,40,80,.10)",
-    todayBg: "rgba(46,91,255,.10)",
-    accentText: ACCENT,
-    // Karten: kaum sichtbarer Rand + weicher Schatten statt grauer Linie
-    cardBorder: "rgba(21,34,56,.06)", cardShadow: "0 1px 2px rgba(16,30,60,.06), 0 3px 12px rgba(16,30,60,.07)",
+    bg: "#EEF2F8", surfaceSolid: "#FFFFFF",
+    aurora: "radial-gradient(ellipse 80% 45% at 8% -5%, rgba(61,107,255,.26), transparent 70%)," +
+      "radial-gradient(ellipse 65% 40% at 105% 30%, rgba(240,80,138,.16), transparent 70%)," +
+      "radial-gradient(ellipse 75% 40% at 15% 105%, rgba(63,207,158,.20), transparent 70%), #EEF2F8",
+    surface: "rgba(255,255,255,.66)", surface2: "rgba(255,255,255,.85)",
+    header: NAVY, text: "#0F1B30", muted: "rgba(15,27,48,.64)", faint: "rgba(15,27,48,.50)",
+    border: "rgba(15,27,48,.12)", borderSoft: "rgba(15,27,48,.07)",
+    input: "rgba(255,255,255,.80)", chip: "rgba(255,255,255,.72)", shadow: "0 18px 50px rgba(20,40,90,.18)",
+    todayBg: "rgba(61,107,255,.08)",
+    accentText: "#2F5BEF",
+    cardBorder: "rgba(255,255,255,.85)", cardShadow: "0 1px 2px rgba(16,30,60,.05), 0 4px 16px rgba(16,30,60,.06)",
+    glass: "linear-gradient(180deg, rgba(255,255,255,.78), rgba(255,255,255,.55))",
+    glassSheet: "rgba(246,248,252,.88)",
+    glassBorder: "rgba(255,255,255,.9)", glassHi: "rgba(255,255,255,1)",
+    glassShadow: "0 8px 28px rgba(20,40,90,.14)",
+    segOn: "rgba(255,255,255,.98)",
+    cEw: "#D6336C", cAaa: "#3D6BFF", cMeet: "#7C5CE0", cPri: "#12A37A",
+    danger: "#E5484D", weekend: "#D6336C",
   };
+}
+
+// Farbe eines Termins = Bereich/Kategorie (nicht mehr „ganztägig = grün").
+// Eurowings, Flug, Simulator -> Magenta · AAA -> Blau · Meeting -> Violett ·
+// alles Private -> Grün.
+export function eventColor(ev, t) {
+  const c = workCategoryOf(ev);
+  if (!c) return t.cPri;
+  if (c.id === "aaa") return t.cAaa;
+  if (c.id === "meeting") return t.cMeet;
+  return t.cEw;
+}
+export const COLOR_LEGEND = [
+  { key: "cEw", label: "Eurowings/Flug" },
+  { key: "cAaa", label: "AAA" },
+  { key: "cMeet", label: "Meeting" },
+  { key: "cPri", label: "Privat" },
+];
+
+// Gerätebezogene Einstellungen (NICHT synchronisiert): wer bin ich auf diesem
+// Gerät, Erscheinungsbild, zuletzt genutzte Unteransichten.
+export const local = {
+  get(k, d = null) { try { const v = window.localStorage.getItem("kal_" + k); return v == null ? d : v; } catch { return d; } },
+  set(k, v) { try { window.localStorage.setItem("kal_" + k, v); } catch {} },
+};
+
+// Dauer in Minuten -> "1 h 30", "45 min", "5 h"
+export function fmtDuration(min) {
+  if (!min || min < 0) return "";
+  const h = Math.floor(min / 60), m = Math.round(min % 60);
+  if (!h) return `${m} min`;
+  return m ? `${h} h ${pad2(m)}` : `${h} h`;
+}
+
+// =====================================================================
+//  Termin in einem Satz: „Zahnarzt Di 9:30", „Flug morgen 12:10-13:55",
+//  „Elternabend 22.12. 19 Uhr". Liefert erkannte Felder + Resttitel oder null.
+// =====================================================================
+const WD_WORDS = [
+  ["montag", "mo"], ["dienstag", "di"], ["mittwoch", "mi"], ["donnerstag", "do"],
+  ["freitag", "fr"], ["samstag", "sa"], ["sonntag", "so"],
+];
+export function parseQuickEvent(text, baseISO = todayISO()) {
+  let s = " " + String(text || "") + " ";
+  const base = parseISODate(baseISO);
+  let date = null, start = null, end = null;
+  const cut = (re) => { s = s.replace(re, " "); };
+
+  // Relativ: heute / morgen / übermorgen
+  let m = s.match(/\s(heute|übermorgen|uebermorgen|morgen)(?=[\s,.;]|$)/i);
+  if (m) {
+    const w = m[1].toLowerCase();
+    date = toISODate(addDays(base, w === "heute" ? 0 : w === "morgen" ? 1 : 2));
+    cut(new RegExp("\\s(am\\s)?" + m[1] + "(?=[\\s,.;]|$)", "i"));
+  }
+  // Datum 22.12. / 22.12.2026 / 22.12.26
+  if (!date) {
+    m = s.match(/\s(?:am\s)?(\d{1,2})\.(\d{1,2})\.(\d{2,4})?(?=[\s,;]|$)/);
+    if (m) {
+      const d = Number(m[1]), mo = Number(m[2]);
+      let y = m[3] ? Number(m[3]) : base.getFullYear();
+      if (y < 100) y += 2000;
+      if (d >= 1 && d <= 31 && mo >= 1 && mo <= 12) {
+        let cand = new Date(y, mo - 1, d);
+        if (!m[3] && cand < base) cand = new Date(y + 1, mo - 1, d); // ohne Jahr: nächstes Vorkommen
+        date = toISODate(cand);
+        s = s.replace(m[0], " ");
+      }
+    }
+  }
+  // Wochentag (Mo, Di., Dienstag) -> nächstes Vorkommen (heute zählt)
+  if (!date) {
+    for (let i = 0; i < 7 && !date; i++) {
+      const [long, short] = WD_WORDS[i];
+      const re = new RegExp("\\s(?:am\\s|nächsten\\s|naechsten\\s)?(" + long + "|" + short + ")\\.?(?=[\\s,;]|$)", "i");
+      const mm = s.match(re);
+      if (mm) {
+        const cur = (base.getDay() + 6) % 7;
+        const diff = (i - cur + 7) % 7;
+        date = toISODate(addDays(base, diff));
+        s = s.replace(mm[0], " ");
+      }
+    }
+  }
+  // Uhrzeit: 9:30, 09:30, 9 Uhr, 14h, „um 9", optional Bereich 9:30-11 / 9–11:30 / von 9 bis 11
+  const T = "(\\d{1,2})(?::(\\d{2}))?";
+  const toT = (h, mi) => (Number(h) <= 23 && Number(mi || 0) <= 59 ? `${pad2(Number(h))}:${pad2(Number(mi || 0))}` : null);
+  m = s.match(new RegExp("\\s(?:von\\s|um\\s)?" + T + "\\s?(?:uhr|h)?\\s?(?:-|–|bis)\\s?" + T + "\\s?(?:uhr|h)?(?=[\\s,;]|$)", "i"));
+  // Nackter Bereich („Fr 6-10") zählt nur zusammen mit einem Datum/Wochentag.
+  if (m && (m[2] || m[4] || /uhr|h|bis|von|um/i.test(m[0]) || (date && Number(m[1]) >= 5 && Number(m[3]) > Number(m[1])))) {
+    start = toT(m[1], m[2]); end = toT(m[3], m[4]);
+    if (start && end) s = s.replace(m[0], " "); else { start = end = null; }
+  }
+  if (!start) {
+    m = s.match(new RegExp("\\s(?:um\\s)?" + T + "\\s?(uhr|h)?(?=[\\s,;]|$)", "i"));
+    // Eine nackte Zahl („2 Tickets") ist keine Uhrzeit – nur mit :mm, „Uhr", „h" oder „um".
+    if (m && (m[2] || m[3] || /\sum\s/i.test(m[0]))) {
+      start = toT(m[1], m[2]);
+      if (start) s = s.replace(m[0], " ");
+    }
+  }
+  if (!date && !start) return null;
+  if (start && !end) end = minToTime(Math.min(timeToMin(start) + 60, 23 * 60 + 59));
+  const title = s.replace(/\s+(am|um|von)\s*$/i, " ").replace(/\s{2,}/g, " ").replace(/\s+([,;])/g, "$1").trim().replace(/[,;]$/, "").trim();
+  return { title, date, start, end };
 }

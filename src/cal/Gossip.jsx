@@ -4,7 +4,7 @@
 // ===========================================================================
 import React, { useState } from "react";
 import { uid } from "./data.js";
-import { Field, inputStyle, Btn, Dot, useHighlight } from "./components.jsx";
+import { Field, inputStyle, Btn, Dot, useHighlight, Icon, Pill } from "./components.jsx";
 
 // Level = bewusste Steigerung (keine Alphabet-Sortierung); Leer-Option oben.
 export const GOSSIP_LEVELS = [
@@ -34,6 +34,7 @@ export function Gossip({ t, ctx, items, setItems }) {
   const [level, setLevel] = useState("");
   const [area, setArea] = useState("");
   const [editId, setEditId] = useState(null);
+  const [formOpen, setFormOpen] = useState(false);
   const [cDraft, setCDraft] = useState({}); // Kommentar-Entwurf je Eintrag-ID
   const [fLevel, setFLevel] = useState("all");
   const [fArea, setFArea] = useState("all");
@@ -66,7 +67,7 @@ export function Gossip({ t, ctx, items, setItems }) {
       return (b.createdAt || 0) - (a.createdAt || 0); // Neueste zuerst
     });
 
-  function reset() { setTitle(""); setText(""); setLevel(""); setArea(""); setEditId(null); }
+  function reset() { setTitle(""); setText(""); setLevel(""); setArea(""); setEditId(null); setFormOpen(false); }
   function save() {
     if (!title.trim() && !text.trim()) return;
     if (editId) {
@@ -107,16 +108,13 @@ export function Gossip({ t, ctx, items, setItems }) {
 
   return (
     <div>
-      <h2 style={{ margin: "0 0 4px", fontSize: 18, fontWeight: 800, color: t.text }}>🍵 Gossip</h2>
-      <p style={{ margin: "0 0 14px", fontSize: 13, color: t.muted }}>
-        Wer, was, wie heiß – kurz festhalten, einstufen und kommentieren.
-      </p>
 
       {/* Eingabe */}
-      <div style={{ background: t.surface, border: `1px solid ${t.cardBorder}`, boxShadow: t.cardShadow, borderRadius: 12, padding: 14, marginBottom: 18 }}>
+      {formOpen || editId ? (
+      <div className="card" style={{ borderRadius: 22, padding: 14, marginBottom: 14 }}>
         <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 10, color: t.text }}>{editId ? "Eintrag bearbeiten" : "Neuer Eintrag"}</div>
         <Field t={t} label="Überschrift">
-          <input style={sel} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Worum geht's?" />
+          <input autoFocus style={sel} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Worum geht's?" />
         </Field>
         <Field t={t} label="Notiz">
           <textarea style={{ ...sel, minHeight: 80, resize: "vertical" }} value={text} onChange={(e) => setText(e.target.value)}
@@ -143,10 +141,15 @@ export function Gossip({ t, ctx, items, setItems }) {
           </div>
         </div>
         <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-          {editId && <Btn t={t} kind="ghost" onClick={reset}>Abbrechen</Btn>}
+          <Btn t={t} kind="ghost" onClick={reset}>Abbrechen</Btn>
           <Btn t={t} kind="primary" onClick={save}>{editId ? "Speichern" : "Hinzufügen"}</Btn>
         </div>
       </div>
+      ) : (
+        <button onClick={() => setFormOpen(true)} className="card press" style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", borderRadius: 20, padding: "14px 16px", marginBottom: 14, cursor: "pointer", fontFamily: "inherit", fontSize: 16, color: t.muted, textAlign: "left" }}>
+          <span style={{ color: t.accentText }}><Icon name="plus" size={20} /></span>Neuer Gossip-Eintrag …
+        </button>
+      )}
 
       {/* Filter & Sortierung */}
       {items.length > 0 && (
@@ -199,7 +202,7 @@ export function Gossip({ t, ctx, items, setItems }) {
             const who = ctx.userById && ctx.userById(x.addedBy);
             const comments = x.comments || [];
             return (
-              <div key={x.id} id={"hl-" + x.id} style={{ background: t.surface, border: `1px solid ${t.cardBorder}`, boxShadow: t.cardShadow, borderLeft: `4px solid ${lv && lv.id ? lv.color : t.border}`, borderRadius: 12, padding: "12px 14px" }}>
+              <div key={x.id} id={"hl-" + x.id} className="card" style={{ borderLeft: `4px solid ${lv && lv.id ? lv.color : t.border}`, borderRadius: 18, padding: "12px 14px" }}>
                 <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     {x.title && <div style={{ fontWeight: 800, fontSize: 15, color: t.text, wordBreak: "break-word" }}>{x.title}</div>}
@@ -219,8 +222,8 @@ export function Gossip({ t, ctx, items, setItems }) {
                     </div>
                   </div>
                   <div style={{ display: "flex", gap: 12, flex: "none" }}>
-                    <button onClick={() => edit(x)} title="Bearbeiten" aria-label="Bearbeiten" style={iconBtn}>✏️</button>
-                    <button onClick={() => remove(x.id)} title="Löschen" aria-label="Löschen" style={iconBtn}>🗑️</button>
+                    <button onClick={() => edit(x)} title="Bearbeiten" aria-label="Bearbeiten" style={{ ...iconBtn, color: t.muted }}><Icon name="edit" size={18} /></button>
+                    <button onClick={() => remove(x.id)} title="Löschen" aria-label="Löschen" style={{ ...iconBtn, color: t.muted }}><Icon name="trash" size={18} /></button>
                   </div>
                 </div>
 

@@ -1,38 +1,41 @@
 // ===========================================================================
-//  views.jsx – Tag / Woche / Monat / Agenda / Dashboard
+//  views.jsx – Heute · Zeitraster (Tag / 3 Tage / Woche) · Monat · Arbeit
 // ===========================================================================
 import React from "react";
 import {
-  WEEKDAYS, WEEKDAYS_LONG,
+  WEEKDAYS, WEEKDAYS_LONG, MONTHS,
   toISODate, parseISODate, addDays, startOfWeek, monthGrid, todayISO, isoWeek,
-  timeToMin, fmtDateLong, priorityById, occTimeLabel,
-  MONTHS, occurrencesInRange, WORK_CATEGORIES, workCategoryOf, fmtWeekTitle,
+  timeToMin, minToTime, occTimeLabel, occurrencesInRange, WORK_CATEGORIES, workCategoryOf,
+  eventColor, COLOR_LEGEND, appleMapsLink, fmtDuration, priorityById,
 } from "./data.js";
-import { EventChip, hexA, UserAvatar, ParticipantDots, DateNav, Btn } from "./components.jsx";
+import {
+  EventRow, hexA, UserAvatar, Icon, SectionHead, Segmented, NavGroup, SwipeArea, Pill, Dot,
+} from "./components.jsx";
+
+const MONTHS_SHORT = ["Jän.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sep.", "Okt.", "Nov.", "Dez."];
+const wdIdx = (d) => (d.getDay() + 6) % 7;
+const dm = (iso) => `${Number(iso.slice(8, 10))}.${Number(iso.slice(5, 7))}.`;
 
 // Leeransicht
-function Empty({ t, text }) {
+function Empty({ t, icon = "📅", text, children }) {
   return (
-    <div style={{ textAlign: "center", color: t.faint, padding: "40px 16px", fontSize: 14 }}>
-      <div style={{ fontSize: 30, marginBottom: 8 }}>📅</div>{text}
+    <div className="card" style={{ textAlign: "center", color: t.muted, padding: "26px 16px", fontSize: 15, borderRadius: 22, marginBottom: 8 }}>
+      <div style={{ fontSize: 28, marginBottom: 6 }}>{icon}</div>{text}
+      {children}
     </div>
   );
 }
 
-// Einfache Spuren-Berechnung für überlappende Termine (Tagesansicht)
 // Cluster-basiertes Layout: nur zusammenhängend überlappende Termine teilen
-// sich die Breite (jeweils eigene Spalte). Eigenständige Termine bleiben breit.
-// conflict = der Termin liegt in einem Cluster mit ≥2 Terminen (Überschneidung).
+// sich die Breite. conflict = mind. 2 Termine MIT Uhrzeit überschneiden sich.
 function layoutDay(items) {
   const sorted = items.slice().sort((a, b) =>
     timeToMin(a.start) - timeToMin(b.start) || timeToMin(a.end) - timeToMin(b.end));
   const placed = [];
   let cluster = [], clusterEnd = -1;
-
   const flush = () => {
     if (!cluster.length) return;
-    const lanes = []; // Endzeit je Spalte
-    const cols = [];
+    const lanes = [], cols = [];
     for (const ev of cluster) {
       const s = timeToMin(ev.start), e = Math.max(timeToMin(ev.end), s + 15);
       let lane = lanes.findIndex((end) => end <= s);
@@ -40,13 +43,10 @@ function layoutDay(items) {
       cols.push({ ev, lane, s, e });
     }
     const colCount = Math.max(1, lanes.length);
-    // Ganztägige Termine belegen keine konkrete Zeit -> sie erzeugen keine
-    // Überschneidung. Nur wenn sich mind. 2 Termine MIT Uhrzeit treffen.
     const conflict = cluster.filter((e) => !e.allDay).length > 1;
     for (const c of cols) placed.push({ ...c, colCount, conflict: conflict && !c.ev.allDay });
     cluster = []; clusterEnd = -1;
   };
-
   for (const ev of sorted) {
     const s = timeToMin(ev.start), e = Math.max(timeToMin(ev.end), s + 15);
     if (cluster.length && s < clusterEnd) { cluster.push(ev); clusterEnd = Math.max(clusterEnd, e); }
@@ -56,129 +56,273 @@ function layoutDay(items) {
   return placed;
 }
 
-// Eine Stunde im Zeitraster: durchgezogene Linie unten (= nächste volle
-// Stunde), gestrichelte Halbstunden-Linie in der Mitte.
-function HourCell({ t, height, style }) {
+// Pastell-Block (deckend, damit überlappende Blöcke sauber wirken)
+function mixHex(a, b, r) {
+  const p = (h) => { const n = h.replace("#", ""); return [0, 2, 4].map((i) => parseInt(n.slice(i, i + 2), 16)); };
+  const x = p(a), y = p(b);
+  return "#" + x.map((v, i) => Math.round(v * (1 - r) + y[i] * r).toString(16).padStart(2, "0")).join("");
+}
+export function softBlock(color, t) {
+  const dark = t.mode === "dark";
+  return {
+    bg: mixHex(t.surfaceSolid, color, dark ? 0.32 : 0.16),
+    ink: dark ? mixHex(color, "#FFFFFF", 0.62) : mixHex(color, "#000000", 0.42),
+    stripe: color,
+  };
+}
+const isMulti = (e) => (e._span || 1) > 1;
+const evIcon = (ev, ctx) => ev.icon || ctx.typeById(ev.typeId)?.icon || "";
+
+// Höhe bis zum unteren Bildschirmrand messen (Raster scrollt in sich)
+function useFillHeight(ref, min, deps) {
+  const [h, setH] = React.useState(min * 2);
+  React.useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => {
+      const r = el.getBoundingClientRect();
+      setH(Math.max(min, Math.round(window.innerHeight - Math.max(0, r.top))));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps);
+  return h;
+}
+
+// =====================================================================
+//  Wochenleiste (Tagesansicht): Mo–So zum schnellen Springen
+// =====================================================================
+function WeekStrip({ t, dateISO, occ, onPick }) {
+  const ws = startOfWeek(parseISODate(dateISO));
+  const today = todayISO();
+  const has = new Set(occ.map((o) => o.date));
   return (
-    <div style={{ height, position: "relative", borderBottom: `1px solid ${t.border}`, ...(style || {}) }}>
-      <div style={{ position: "absolute", left: 0, right: 0, top: height / 2, borderTop: `1px dashed ${t.borderSoft}` }} />
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 2, marginBottom: 8 }}>
+      {Array.from({ length: 7 }, (_, i) => {
+        const d = addDays(ws, i), iso = toISODate(d);
+        const sel = iso === dateISO, isT = iso === today;
+        return (
+          <button key={iso} onClick={() => onPick(iso)} aria-pressed={sel} aria-label={`${WEEKDAYS_LONG[i]} ${d.getDate()}.`} style={{
+            background: "none", border: "none", cursor: "pointer", fontFamily: "inherit", padding: "2px 0",
+            display: "flex", flexDirection: "column", alignItems: "center", gap: 3, color: t.text,
+          }}>
+            <span style={{ fontSize: 11.5, fontWeight: 650, color: i >= 5 ? t.weekend : t.muted }}>{WEEKDAYS[i]}</span>
+            <span style={{
+              width: 34, height: 34, borderRadius: "50%", display: "grid", placeItems: "center",
+              fontSize: 16.5, fontWeight: sel || isT ? 750 : 550,
+              background: sel ? (isT ? t.accent : t.segOn) : "transparent",
+              color: sel && isT ? "#fff" : isT ? t.accentText : t.text,
+              boxShadow: sel && !isT ? `inset 0 1px 0 ${t.glassHi}, 0 2px 8px rgba(0,0,0,.15)` : "none",
+            }}>{d.getDate()}</span>
+            <span style={{ width: 5, height: 5, borderRadius: "50%", background: has.has(iso) ? t.faint : "transparent" }} />
+          </button>
+        );
+      })}
     </div>
   );
 }
 
-// ---------------------------------------------------------------------
-//  TAGESANSICHT
-// ---------------------------------------------------------------------
-export function DayView({ t, ctx, dateISO, occ, onSelect }) {
-  const gridRef = React.useRef(null);
-  // Mehrtägige Termine an diesem Tag auf die Tagesgrenzen zuschneiden,
-  // damit sie im Stundenraster sinnvoll positioniert werden.
-  const dayItems = occ.filter((e) => e.date === dateISO).map((e) =>
-    (e._span && e._span > 1)
-      ? { ...e, start: e._spanStart ? e.start : "00:00", end: e._spanEnd ? e.end : "23:59" }
-      : e);
-  const HOUR = 52;
-  const startHour = 0, endHour = 24;
-  const placed = layoutDay(dayItems);
-  const hasConflict = placed.some((p) => p.conflict);
-  const nowMin = todayISO() === dateISO
-    ? new Date().getHours() * 60 + new Date().getMinutes() : null;
+// =====================================================================
+//  ZEITRASTER – 1, 3 oder 7 Tage nebeneinander
+//  Oben ganz-/mehrtägige Termine als Balken, darunter Termine als Blöcke.
+//  Der Titel eines Blocks wandert beim Scrollen mit (bleibt lesbar, auch
+//  wenn der Beginn schon oben aus dem Bild ist).
+// =====================================================================
+export function TimeGrid({ t, ctx, days, occ, onSelect, onPickDay, onCreateAt, wide, bottomPad = 0, dateISO, onPickDate }) {
+  const n = days.length;
+  const today = todayISO();
+  const HOUR = n === 1 ? 60 : n === 3 ? 54 : wide ? 50 : 46;
+  const narrowWeek = n === 7 && !wide;
+  const timeColW = narrowWeek ? 28 : 44;
+  const cols = `${timeColW}px repeat(${n}, minmax(0, 1fr))`;
+  const sideBySide = n === 1 || wide;
 
-  // Einmal beim Öffnen dorthin scrollen, wo etwas los ist (erster Termin bzw.
-  // „jetzt"). NICHT bei jedem Blättern – sonst ist die ‹ › -Leiste nach jedem
-  // Tippen weggescrollt. getBoundingClientRect rechnet den zoom-Faktor bereits
-  // mit ein, offsetTop dagegen nicht.
-  const didScrollRef = React.useRef(false);
-  React.useEffect(() => {
-    if (didScrollRef.current) return;
-    const el = gridRef.current;
+  // Ganztägig / mehrtägig -> Balken
+  const bars = [], seen = new Set();
+  for (const e of occ) {
+    if (!(e.allDay || isMulti(e)) || !days.includes(e.date)) continue;
+    const k = e.id + "_" + e._occStart;
+    if (seen.has(k)) continue; seen.add(k);
+    const idxs = days.map((iso, i) => (occ.some((o) => o.id === e.id && o._occStart === e._occStart && o.date === iso) ? i : -1)).filter((i) => i >= 0);
+    bars.push({ ev: e, start: Math.min(...idxs), end: Math.max(...idxs) });
+  }
+  bars.sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start));
+  const laneEnds = [];
+  for (const b of bars) {
+    let lane = laneEnds.findIndex((end) => end < b.start);
+    if (lane === -1) { lane = laneEnds.length; laneEnds.push(b.end); } else laneEnds[lane] = b.end;
+    b.lane = lane;
+  }
+  const timed = days.map((iso) => layoutDay(occ.filter((e) => e.date === iso && !e.allDay && !isMulti(e))));
+
+  const [now, setNow] = React.useState(() => new Date());
+  React.useEffect(() => { const iv = setInterval(() => setNow(new Date()), 60000); return () => clearInterval(iv); }, []);
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  const nowIdx = days.indexOf(today);
+
+  const scrollRef = React.useRef(null);
+  const gridH = useFillHeight(scrollRef, HOUR * 5, [laneEnds.length, n, wide]);
+  const [st, setSt] = React.useState(0);
+  const raf = React.useRef(0);
+  function onScroll() {
+    cancelAnimationFrame(raf.current);
+    raf.current = requestAnimationFrame(() => { if (scrollRef.current) setSt(scrollRef.current.scrollTop); });
+  }
+  // Beim Öffnen und Blättern an eine sinnvolle Stelle springen
+  React.useLayoutEffect(() => {
+    const el = scrollRef.current;
     if (!el) return;
-    didScrollRef.current = true;
-    const firstMin = dayItems.length
-      ? Math.min(...dayItems.map((e) => timeToMin(e.start)))
-      : (nowMin != null ? nowMin : 8 * 60);
-    const rect = el.getBoundingClientRect();
-    const zoomFactor = el.offsetHeight ? rect.height / el.offsetHeight : 1;
-    // Feste Kopfzeile abziehen – sonst landet der erste Termin dahinter.
-    const hdr = document.querySelector("header");
-    const hdrH = hdr ? Math.max(0, hdr.getBoundingClientRect().bottom) : 0;
-    const top = window.scrollY + rect.top - hdrH + Math.max(0, ((firstMin / 60) * HOUR - 40) * zoomFactor);
-    window.scrollTo({ top, behavior: "auto" });
+    const starts = timed.flat().map((p) => p.s);
+    const target = nowIdx >= 0 ? nowMin - 90 : starts.length ? Math.min(...starts) - 30 : 7 * 60;
+    el.scrollTop = Math.max(0, (target / 60) * HOUR);
+    setSt(el.scrollTop);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [days[0], n]);
 
+  function createAt(e, iso) {
+    if (!onCreateAt) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    const min = Math.max(0, Math.min(23 * 60, Math.floor(((e.clientY - r.top) / HOUR) * 2) * 30));
+    onCreateAt(iso, minToTime(min));
+  }
+
+  const titleSize = n === 1 ? 15 : n === 3 ? 13 : wide ? 12.5 : 11;
   return (
     <div>
-      <div style={{ fontWeight: 800, fontSize: 16, marginBottom: 10, color: t.text }}>
-        {fmtDateLong(dateISO)}
-        {/* KW steht bereits im Navigations-Titel oben – hier nicht doppelt. */}
-        <span style={{ fontWeight: 600, color: t.muted, fontSize: 13, marginLeft: 8 }}>
-          {dayItems.length} {dayItems.length === 1 ? "Termin" : "Termine"}
-        </span>
-        {hasConflict && (
-          <span style={{
-            marginLeft: 8, fontSize: 12, fontWeight: 800, color: "#fff", background: "#E53935",
-            borderRadius: 7, padding: "2px 8px", whiteSpace: "nowrap",
-          }}>⚠️ Überschneidung</span>
-        )}
-      </div>
-      {dayItems.length === 0 && <Empty t={t} text="Keine Termine an diesem Tag." />}
-      <div ref={gridRef} style={{ position: "relative", borderTop: `1px solid ${t.border}` }}>
-        {Array.from({ length: endHour - startHour }).map((_, i) => {
-          const h = startHour + i;
-          return (
-            <div key={h} style={{ display: "flex", height: HOUR }}>
-              <div style={{ width: 46, flex: "none", position: "relative" }}>
-                <span style={{
-                  position: "absolute", top: 0, left: 0, transform: h === startHour ? "none" : "translateY(-50%)",
-                  fontSize: 11, color: t.faint, fontWeight: 600, lineHeight: 1,
-                }}>{String(h).padStart(2, "0")}:00</span>
-              </div>
-              <HourCell t={t} height={HOUR} style={{ flex: 1 }} />
-            </div>
-          );
-        })}
-        {/* Jetzt-Linie */}
-        {nowMin != null && (
-          <div style={{
-            position: "absolute", left: 46, right: 0, top: (nowMin / 60) * HOUR,
-            height: 2, background: "#E53935", zIndex: 3,
-          }}>
-            <span style={{ position: "absolute", left: -6, top: -4, width: 8, height: 8, borderRadius: "50%", background: "#E53935" }} />
-          </div>
-        )}
-        {/* Termine */}
-        <div style={{ position: "absolute", left: 50, right: 2, top: 0, bottom: 0 }}>
-          {placed.map(({ ev, lane, s, e, colCount, conflict }, idx) => {
-            const top = (s / 60) * HOUR;
-            const height = Math.max(((e - s) / 60) * HOUR - 3, 26);
-            const w = 100 / colCount;
-            const type = ctx.typeById(ev.typeId);
-            const area = ctx.areaById(ev.areaId);
-            const prio = ev.priority ? priorityById(ev.priority) : null;
-            const creator = ctx.userById(ev.creatorId);
+      {n === 1 && <WeekStrip t={t} dateISO={days[0]} occ={occ} onPick={onPickDate || (() => {})} />}
+      {n > 1 && (
+        <div style={{ display: "grid", gridTemplateColumns: cols, paddingBottom: 6 }}>
+          <div style={{ fontSize: 10.5, fontWeight: 650, color: t.faint, alignSelf: "end", paddingBottom: 6, textAlign: "center" }}>KW{narrowWeek ? "" : " "}{isoWeek(days[0])}</div>
+          {days.map((iso) => {
+            const d = parseISODate(iso), wd = wdIdx(d), isT = iso === today;
             return (
-              <button key={ev.id + idx} onClick={() => onSelect(ev)} style={{
-                position: "absolute", top, height, left: `${lane * w}%`, width: `calc(${w}% - 4px)`,
-                background: area ? hexA(area.color, t.mode === "dark" ? 0.26 : 0.15) : t.chip,
-                borderLeft: `4px solid ${prio ? prio.color : t.borderSoft}`,
-                border: conflict ? "2px solid #E53935" : `1px solid ${t.border}`,
-                borderRadius: 8, padding: "4px 7px", cursor: "pointer", overflow: "hidden",
-                textAlign: "left", fontFamily: "inherit", color: t.text,
-                boxShadow: conflict ? "0 0 0 1px #E53935 inset" : "none",
+              <button key={iso} onClick={() => onPickDay && onPickDay(iso)} aria-label={`${WEEKDAYS_LONG[wd]} ${d.getDate()}. – Tagesansicht`} style={{
+                background: "none", border: "none", cursor: "pointer", fontFamily: "inherit", padding: "2px 0", color: t.text,
+                display: "flex", flexDirection: n === 3 ? "row" : "column", alignItems: "center", justifyContent: "center", gap: n === 3 ? 6 : 2, minHeight: 44,
               }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 12.5, fontWeight: 700 }}>
-                  {conflict && <span title="Überschneidung" style={{ fontSize: 11, flex: "none" }}>⚠️</span>}
-                  <span style={{ flex: "none" }}>{ev.icon || (type && type.icon) || "📌"}</span>
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }}>{ev.title}</span>
-                  {ev.locked && <span style={{ fontSize: 10 }}>🔒</span>}
-                  <UserAvatar user={creator} size={18} />
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 10.5, color: t.muted, marginTop: 1 }}>
-                  <span>{occTimeLabel(ev)}</span>
-                  {ev.participants && ev.participants.length > 0 && <ParticipantDots ev={ev} ctx={ctx} size={9} />}
-                </div>
+                <span style={{ fontSize: n === 3 ? 14 : 11, fontWeight: 650, color: wd >= 5 ? t.weekend : t.muted }}>{WEEKDAYS[wd]}</span>
+                <span style={{
+                  fontSize: n === 3 ? 17 : 15, fontWeight: isT ? 800 : 650, minWidth: 30, height: 30, lineHeight: "30px", borderRadius: 15, padding: "0 4px",
+                  textAlign: "center", background: isT ? t.accent : "transparent", color: isT ? "#fff" : wd >= 5 ? t.weekend : t.text,
+                }}>{d.getDate()}</span>
               </button>
+            );
+          })}
+        </div>
+      )}
+      {bars.length > 0 && (
+        <div style={{ display: "grid", gridTemplateColumns: cols, gridAutoRows: n === 1 ? 30 : 24, rowGap: 4, marginBottom: 6 }}>
+          {bars.map((b) => {
+            const sb = softBlock(eventColor(b.ev, t), t);
+            const ic = evIcon(b.ev, ctx);
+            return (
+              <button key={b.ev.id + b.ev._occStart} onClick={() => onSelect(b.ev)} title={`${b.ev.title || "(ohne Titel)"} · ${occTimeLabel(b.ev)}`} style={{
+                gridColumn: `${b.start + 2} / ${b.end + 3}`, gridRow: b.lane + 1, minWidth: 0,
+                background: sb.bg, color: sb.ink, border: "none", borderLeft: `3px solid ${sb.stripe}`, borderRadius: 7, margin: "0 1px",
+                fontSize: n === 1 ? 14 : narrowWeek ? 10.5 : 12, fontWeight: 650, padding: "0 6px", overflow: "hidden", whiteSpace: "nowrap",
+                textOverflow: "ellipsis", cursor: "pointer", fontFamily: "inherit", textAlign: "left",
+              }}>{ic && <span aria-hidden style={{ fontWeight: 400 }}>{ic} </span>}{b.ev.title || "(ohne Titel)"}</button>
+            );
+          })}
+        </div>
+      )}
+      <div ref={scrollRef} onScroll={onScroll} className="noscrollbar" style={{
+        height: gridH, overflowY: "auto", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch",
+        borderTop: `1px solid ${t.borderSoft}`, margin: "0 -2px", padding: "0 2px",
+      }}>
+        <div style={{ position: "relative", display: "grid", gridTemplateColumns: cols, paddingTop: 8, paddingBottom: bottomPad }}>
+          {/* Uhrzeiten */}
+          <div>
+            {Array.from({ length: 24 }, (_, h) => (
+              <div key={h} style={{ height: HOUR, position: "relative" }}>
+                <span style={{
+                  position: "absolute", top: 0, right: narrowWeek ? 4 : 8, transform: "translateY(-50%)",
+                  fontSize: narrowWeek ? 10 : 11.5, color: t.faint, fontWeight: 600, lineHeight: 1, fontVariantNumeric: "tabular-nums",
+                  opacity: nowIdx >= 0 && Math.abs(nowMin - h * 60) < 14 && !narrowWeek ? 0 : 1,
+                }}>{narrowWeek ? String(h).padStart(2, "0") : `${String(h).padStart(2, "0")}:00`}</span>
+              </div>
+            ))}
+            {nowIdx >= 0 && !narrowWeek && (
+              <span style={{
+                position: "absolute", left: 0, top: 8 + (nowMin / 60) * HOUR, transform: "translateY(-50%)", zIndex: 6,
+                background: t.danger, color: "#fff", fontSize: 10.5, fontWeight: 750, borderRadius: 7, padding: "2px 4px",
+                fontVariantNumeric: "tabular-nums", lineHeight: 1.1,
+              }}>{minToTime(nowMin)}</span>
+            )}
+          </div>
+          {days.map((iso, di) => {
+            const wd = wdIdx(parseISODate(iso));
+            return (
+              <div key={iso} onClick={(e) => createAt(e, iso)} style={{
+                position: "relative", borderLeft: n > 1 ? `1px solid ${t.borderSoft}` : "none",
+                background: n > 1 && iso === today ? t.todayBg : n > 1 && wd >= 5 ? hexA(t.weekend, t.mode === "dark" ? 0.05 : 0.04) : "transparent",
+              }}>
+                {Array.from({ length: 24 }, (_, h) => (
+                  <div key={h} style={{ height: HOUR, borderTop: `1px solid ${t.borderSoft}`, position: "relative" }}>
+                    {!narrowWeek && <div style={{ position: "absolute", left: 0, right: 0, top: HOUR / 2, borderTop: `1px dashed ${t.mode === "dark" ? "rgba(255,255,255,.035)" : "rgba(15,27,48,.04)"}` }} />}
+                  </div>
+                ))}
+                {timed[di].map(({ ev, lane, s, e, colCount, conflict }, i) => {
+                  const top = (s / 60) * HOUR;
+                  const height = Math.max(((e - s) / 60) * HOUR - 2, n === 7 ? 18 : 22);
+                  let left, w;
+                  if (sideBySide) { w = 100 / colCount; left = lane * w; }
+                  else { const indent = colCount > 1 ? Math.min(30, 60 / (colCount - 1)) : 0; left = lane * indent; w = 100 - left; }
+                  const sb = softBlock(eventColor(ev, t), t);
+                  const ic = evIcon(ev, ctx);
+                  const roomy = height >= 40;
+                  // „Mitwandernder" Titel: ist der Block oben angeschnitten, rutscht
+                  // die Beschriftung an den sichtbaren Rand (sticky ohne CSS-sticky).
+                  const visTop = st - 8;
+                  const LBL = roomy ? (n === 7 ? 46 : 40) : 20;
+                  const shift = roomy && visTop > top ? Math.max(0, Math.min(visTop - top, height - LBL)) : 0;
+                  const creator = n === 1 ? ctx.userById(ev.creatorId) : null;
+                  return (
+                    <button key={ev.id + i} onClick={(x) => { x.stopPropagation(); onSelect(ev); }}
+                      aria-label={`${ev.title || "(ohne Titel)"}, ${occTimeLabel(ev)}${conflict ? ", Überschneidung" : ""}`} style={{
+                        position: "absolute", top, height, left: `calc(${left}% + 1px)`, width: `calc(${w}% - 3px)`,
+                        background: sb.bg, color: sb.ink, borderRadius: n === 7 ? 6 : 9,
+                        border: conflict ? `1.5px solid ${t.danger}` : "none", borderLeft: `3px solid ${sb.stripe}`,
+                        boxShadow: lane > 0 && !sideBySide ? `0 0 0 1.5px ${t.surfaceSolid}` : "none",
+                        padding: n === 7 ? "2px 3px" : "4px 7px", overflow: "hidden", textAlign: "left", cursor: "pointer", fontFamily: "inherit",
+                        zIndex: 1 + lane, display: "flex", flexDirection: "column", justifyContent: "flex-start", alignItems: "stretch",
+                      }}>
+                      <div style={{ transform: shift ? `translateY(${shift}px)` : undefined, display: "flex", flexDirection: "column", gap: 1 }}>
+                        {roomy ? (
+                          <>
+                            <span style={{ fontSize: n === 7 ? 9.5 : 11.5, fontWeight: 650, opacity: 0.85, lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", fontVariantNumeric: "tabular-nums" }}>
+                              {conflict ? "⚠️ " : ""}{shift ? "↑ " : ""}{n === 7 ? ev.start : `${ev.start}–${ev.end}`}
+                            </span>
+                            <span lang="de" style={{
+                              fontSize: titleSize, fontWeight: 700, lineHeight: 1.18, overflowWrap: n === 7 ? "anywhere" : "break-word",
+                              hyphens: "auto", WebkitHyphens: "auto", display: "-webkit-box", WebkitBoxOrient: "vertical",
+                              WebkitLineClamp: Math.max(1, Math.floor((height - 18) / (titleSize * 1.2))), overflow: "hidden",
+                            }}>{ic && n < 7 && <span aria-hidden style={{ fontWeight: 400 }}>{ic} </span>}{ev.title || "(ohne Titel)"}</span>
+                            {n === 1 && height >= 70 && (ev.location || creator) && (
+                              <span style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, opacity: 0.85, marginTop: 2 }}>
+                                {ev.location && <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>📍 {ev.location}</span>}
+                                <span style={{ flex: 1 }} />
+                                {creator && <UserAvatar user={creator} size={18} />}
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          <span style={{ fontSize: n === 7 ? 10 : 12, fontWeight: 700, lineHeight: `${Math.min(16, height - 4)}px`, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                            {n < 7 && <span style={{ fontWeight: 600, opacity: 0.8 }}>{ev.start} </span>}{ev.title || "(ohne Titel)"}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+                {di === nowIdx && (
+                  <div style={{ position: "absolute", left: 0, right: 0, top: (nowMin / 60) * HOUR, height: 2, background: t.danger, zIndex: 5, pointerEvents: "none" }}>
+                    <span style={{ position: "absolute", left: -4, top: -3, width: 8, height: 8, borderRadius: "50%", background: t.danger }} />
+                  </div>
+                )}
+              </div>
             );
           })}
         </div>
@@ -187,517 +331,433 @@ export function DayView({ t, ctx, dateISO, occ, onSelect }) {
   );
 }
 
-// ---------------------------------------------------------------------
-//  WOCHENANSICHT – 7 Tage nebeneinander im Zeitraster (wie Apple Kalender).
-//  Oben ganz-/mehrtägige Termine als Balken, darunter Termine mit Uhrzeit als
-//  Blöcke in Höhe ihrer Dauer. Farben wie im Monat (monthBarColor).
-//  Tippen auf Block: Termin öffnen. Tippen auf Tageskopf: Tagesansicht.
-// ---------------------------------------------------------------------
-function weekDays(dateISO) {
-  const ws = startOfWeek(parseISODate(dateISO));
-  return Array.from({ length: 7 }, (_, i) => addDays(ws, i));
+// =====================================================================
+//  MONAT
+//  iPhone: kompaktes Raster mit Farbpunkten (+ Balken für mehrtägige
+//  Termine), darunter die Termine des gewählten Tages.
+//  iPad: große Zellen mit Balken (ganztägig) und Zeilen (mit Uhrzeit).
+// =====================================================================
+function weekRuns(weekDays, byDay) {
+  const isoList = weekDays.map(toISODate);
+  const idxOf = {}; isoList.forEach((iso, i) => { idxOf[iso] = i; });
+  const per = {};
+  isoList.forEach((iso) => {
+    (byDay[iso] || []).forEach((o) => {
+      const key = o.id + "|" + (o._occStart || o.date);
+      (per[key] = per[key] || []).push({ idx: idxOf[iso], o });
+    });
+  });
+  const runs = [];
+  Object.values(per).forEach((arr) => {
+    arr.sort((a, b) => a.idx - b.idx);
+    let start = null, prev = null, rep = null;
+    arr.forEach((c) => {
+      if (start === null) { start = prev = c.idx; rep = c.o; }
+      else if (c.idx === prev + 1) prev = c.idx;
+      else { runs.push({ startIdx: start, span: prev - start + 1, ev: rep }); start = prev = c.idx; rep = c.o; }
+    });
+    if (start !== null) runs.push({ startIdx: start, span: prev - start + 1, ev: rep });
+  });
+  runs.sort((a, b) => a.startIdx - b.startIdx || b.span - a.span || timeToMin(a.ev.start) - timeToMin(b.ev.start));
+  return runs;
 }
-function WeekHead({ t, days, onPickDay, cols }) {
-  const today = todayISO();
+function placeLanes(runs, maxLanes) {
+  const lanes = [], placed = [], overflow = {};
+  runs.forEach((r) => {
+    const end = r.startIdx + r.span - 1;
+    let lane = lanes.findIndex((ranges) => ranges.every(([s, e]) => r.startIdx > e || end < s));
+    if (lane === -1) { lane = lanes.length; lanes.push([]); }
+    if (lane < maxLanes) { lanes[lane].push([r.startIdx, end]); placed.push({ ...r, lane }); }
+    else for (let i = r.startIdx; i <= end; i++) overflow[i] = (overflow[i] || 0) + 1;
+  });
+  return { placed, overflow, laneCount: Math.min(maxLanes, lanes.length) };
+}
+
+export function Legend({ t, style }) {
   return (
-    <div style={{ display: "grid", gridTemplateColumns: cols, paddingBottom: 4 }}>
-      <div />
-      {days.map((d) => {
-        const iso = toISODate(d), wd = (d.getDay() + 6) % 7, isToday = iso === today;
-        return (
-          <button key={iso} onClick={() => onPickDay(iso)} aria-label={`${WEEKDAYS_LONG[wd]} ${d.getDate()}. – Tagesansicht`} style={{
-            background: "none", border: "none", cursor: "pointer", fontFamily: "inherit", padding: "2px 0",
-            display: "flex", flexDirection: "column", alignItems: "center", gap: 1, minHeight: 44,
-          }}>
-            <span style={{ fontSize: 10.5, fontWeight: 700, color: wd >= 5 ? "#E5739A" : t.muted }}>{WEEKDAYS[wd]}</span>
-            <span style={{
-              fontSize: 15, fontWeight: 800, width: 26, height: 26, lineHeight: "26px", borderRadius: "50%", textAlign: "center",
-              background: isToday ? t.accent : "transparent", color: isToday ? "#fff" : wd >= 5 ? "#E5739A" : t.text,
-            }}>{d.getDate()}</span>
-          </button>
-        );
-      })}
+    <div style={{ display: "flex", justifyContent: "center", gap: 14, flexWrap: "wrap", fontSize: 12, color: t.muted, ...(style || {}) }}>
+      {COLOR_LEGEND.map((c) => (
+        <span key={c.key} style={{ display: "inline-flex", alignItems: "center", gap: 5 }}><Dot color={t[c.key]} size={9} />{c.label}</span>
+      ))}
     </div>
   );
 }
 
-// Heller Block-Stil (wie Apple/Google-Kalender): deckender Pastellton der
-// Kategoriefarbe, kräftiger Streifen links, Schrift in dunklerem Ton derselben
-// Farbe. Deckend (nicht transparent), damit überlappende Blöcke sauber wirken.
-function mixHex(a, b, r) {
-  const p = (h) => { const n = h.replace("#", ""); return [0, 2, 4].map((i) => parseInt(n.slice(i, i + 2), 16)); };
-  const x = p(a), y = p(b);
-  return "#" + x.map((v, i) => Math.round(v * (1 - r) + y[i] * r).toString(16).padStart(2, "0")).join("");
-}
-function softBlock(color, t) {
-  const dark = t.mode === "dark";
-  return {
-    bg: mixHex(t.surface, color, dark ? 0.34 : 0.17),
-    ink: dark ? mixHex(color, "#FFFFFF", 0.55) : mixHex(color, "#000000", 0.38),
-    stripe: color,
-  };
-}
-
-export function WeekView({ t, ctx, dateISO, occ, onSelect, onPickDay }) {
-  const days = weekDays(dateISO);
-  const isos = days.map(toISODate);
-  const today = todayISO();
-  const cols = "30px repeat(7, minmax(0, 1fr))";
-  const HOUR = 40;
-
-  // Ganztägige/mehrtägige Termine als Balken oben (je Termin EIN Balken)
-  const allDay = [], seen = new Set();
-  for (const e of occ) {
-    if (!(e.allDay || (e._span || 1) > 1)) continue;
-    const k = e.id + "_" + e._occStart;
-    if (seen.has(k)) continue; seen.add(k);
-    const idxs = isos.map((iso, i) => (occ.some((o) => o.id === e.id && o._occStart === e._occStart && o.date === iso) ? i : -1)).filter((i) => i >= 0);
-    allDay.push({ ev: e, start: Math.min(...idxs), end: Math.max(...idxs) });
-  }
-  allDay.sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start));
-  const laneEnds = [];
-  for (const b of allDay) {
-    let lane = laneEnds.findIndex((end) => end < b.start);
-    if (lane === -1) { lane = laneEnds.length; laneEnds.push(b.end); } else laneEnds[lane] = b.end;
-    b.lane = lane;
-  }
-
-  // Termine mit Uhrzeit je Tag
-  const timed = isos.map((iso) => layoutDay(occ.filter((e) => e.date === iso && !e.allDay && !((e._span || 1) > 1))));
-  const startH = 0, endH = 24;
-  const hours = Array.from({ length: endH - startH }, (_, i) => startH + i);
-  const nowIdx = isos.indexOf(today);
-  const nowMin = new Date().getHours() * 60 + new Date().getMinutes();
-
-  // Höhe des Scrollbereichs: bis zum unteren Bildschirmrand (mind. 9 Std.,
-  // höchstens der ganze Tag). getBoundingClientRect enthält den zoom-Faktor
-  // der App, die Höhe selbst wird in CSS-Pixeln (ungezoomt) gesetzt.
-  const scrollRef = React.useRef(null);
-  const [gridH, setGridH] = React.useState(HOUR * 13);
-  React.useLayoutEffect(() => {
-    const el = scrollRef.current;
-    if (!el || typeof window === "undefined") return;
-    const measure = () => {
-      const r = el.getBoundingClientRect();
-      const zoom = el.offsetHeight ? r.height / el.offsetHeight : 1;
-      const avail = (window.innerHeight - Math.max(0, r.top) - 12) / (zoom || 1);
-      setGridH(Math.round(Math.min(HOUR * 24, Math.max(HOUR * 9, avail))));
-    };
-    measure();
-    window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, []);
-
-  // Beim Öffnen und Blättern an eine sinnvolle Stelle springen: aktuelle Woche
-  // -> kurz vor „jetzt“, sonst erster Termin mit Uhrzeit, sonst 07:00.
-  const wsISO = isos[0];
-  React.useLayoutEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const starts = timed.flat().map((p) => p.s);
-    const target = nowIdx >= 0 ? nowMin - 90 : starts.length ? Math.min(...starts) - 30 : 7 * 60;
-    el.scrollTop = Math.max(0, (target / 60) * HOUR);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wsISO]);
-
-  return (
-    <div>
-      <WeekHead t={t} days={days} onPickDay={onPickDay} cols={cols} />
-      {allDay.length > 0 && (
-        <div style={{ display: "grid", gridTemplateColumns: cols, gridAutoRows: 22, rowGap: 3, marginBottom: 6 }}>
-          {allDay.map((b) => { const sb = softBlock(monthBarColor(b.ev, t), t); return (
-            <button key={b.ev.id + b.ev._occStart} onClick={() => onSelect(b.ev)} className="cal-bar" style={{
-              gridColumn: `${b.start + 2} / ${b.end + 3}`, gridRow: b.lane + 1,
-              background: sb.bg, color: sb.ink, border: "none", borderLeft: `3px solid ${sb.stripe}`, borderRadius: 5,
-              fontSize: 11, fontWeight: 700, padding: "0 5px", overflow: "hidden", whiteSpace: "nowrap",
-              textOverflow: "ellipsis", cursor: "pointer", fontFamily: "inherit", lineHeight: "22px",
-              textAlign: b.end > b.start ? "center" : "left",
-            }} title={`${b.ev.title || "(ohne Titel)"} · ${occTimeLabel(b.ev)}`}>
-              <span aria-hidden style={{ fontWeight: 400 }}>{b.ev.icon || "📌"}</span> {b.ev.title || "(ohne Titel)"}</button>
-          ); })}
-        </div>
-      )}
-      {/* Ganzer Tag (0–24 Uhr), scrollt innerhalb der Ansicht; Tageskopf und
-          Ganztags-Balken bleiben oben stehen. */}
-      <div ref={scrollRef} style={{
-        height: gridH, overflowY: "auto", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch",
-        borderTop: `1px solid ${t.border}`, borderBottom: `1px solid ${t.border}`,
-      }}>
-      <div style={{ position: "relative", display: "grid", gridTemplateColumns: cols }}>
-        {/* Stunden */}
-        <div>
-          {hours.map((h) => (
-            <div key={h} style={{ height: HOUR, position: "relative" }}>
-              {/* Uhrzeit sitzt mittig auf der Stundenlinie (00 oben bündig) */}
-              <span style={{
-                position: "absolute", top: 0, right: 5, transform: h === startH ? "none" : "translateY(-50%)",
-                fontSize: 9.5, color: t.faint, fontWeight: 600, lineHeight: 1,
-              }}>{String(h).padStart(2, "0")}</span>
-            </div>
-          ))}
-        </div>
-        {isos.map((iso, di) => {
-          const wd = di;
-          return (
-            <div key={iso} style={{
-              position: "relative", borderLeft: `1px solid ${t.borderSoft}`,
-              background: iso === today ? t.todayBg : wd >= 5 ? hexA("#E5739A", t.mode === "dark" ? 0.07 : 0.05) : "transparent",
-            }}>
-              {hours.map((h) => <HourCell key={h} t={t} height={HOUR} />)}
-              {timed[di].map(({ ev, lane, s, e, colCount, conflict }, i) => {
-                const top = ((s - startH * 60) / 60) * HOUR;
-                const height = Math.max(((e - s) / 60) * HOUR - 2, 18);
-                // Überschneidung: nicht die (am iPhone ~45 px schmale) Spalte teilen,
-                // sondern spätere Termine eingerückt darüberlegen – wie Apple Kalender.
-                const indent = colCount > 1 ? Math.min(28, 60 / (colCount - 1)) : 0;
-                const left = lane * indent, w = 100 - left;
-                const roomy = height >= 44; // Platz für Zeit, Icon und Titel untereinander
-                const sb = softBlock(monthBarColor(ev, t), t);
-                return (
-                  <button key={ev.id + i} onClick={() => onSelect(ev)}
-                    title={`${ev.title || "(ohne Titel)"} · ${occTimeLabel(ev)}`}
-                    aria-label={`${ev.title || "(ohne Titel)"}, ${occTimeLabel(ev)}${conflict ? ", Überschneidung" : ""}`} style={{
-                    position: "absolute", top, height, left: `calc(${left}% + 1px)`, width: `calc(${w}% - 2px)`,
-                    background: sb.bg, color: sb.ink, borderRadius: 5,
-                    border: conflict ? "1.5px solid #E53935" : "none",
-                    borderLeft: `3px solid ${sb.stripe}`,
-                    // heller Rand trennt übereinanderliegende Blöcke
-                    boxShadow: lane > 0 ? `0 0 0 1.5px ${t.bg}` : "none",
-                    padding: "2px 3px", overflow: "hidden", textAlign: "left", cursor: "pointer", fontFamily: "inherit",
-                    display: "flex", flexDirection: "column", gap: 1, zIndex: 1 + lane,
-                  }}>
-                    {roomy ? (
-                      <>
-                        <span style={{ fontSize: 9, fontWeight: 700, opacity: 0.85, lineHeight: 1.1 }}>{conflict ? "⚠️ " : ""}{ev.start}</span>
-                        <span aria-hidden style={{ fontSize: 13, lineHeight: 1 }}>{ev.icon || "📌"}</span>
-                        <span lang="de" style={{ fontSize: 10, fontWeight: 700, lineHeight: 1.15, overflowWrap: "anywhere", hyphens: "auto", WebkitHyphens: "auto" }}>{ev.title || "(ohne Titel)"}</span>
-                      </>
-                    ) : (
-                      <span style={{ fontSize: 10, fontWeight: 700, lineHeight: "14px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                        <span aria-hidden style={{ fontWeight: 400 }}>{ev.icon || "📌"}</span> {ev.title || "(ohne Titel)"}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-              {di === nowIdx && nowMin >= startH * 60 && nowMin <= endH * 60 && (
-                <div style={{ position: "absolute", left: 0, right: 0, top: ((nowMin - startH * 60) / 60) * HOUR, height: 2, background: "#E53935", zIndex: 3 }}>
-                  <span style={{ position: "absolute", left: -4, top: -3, width: 8, height: 8, borderRadius: "50%", background: "#E53935" }} />
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-      </div>
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------
-//  MONATSANSICHT – Übersicht mit farbcodierten Balken und Termin-Icon,
-//  mehrtägige Termine als durchgehender Balken. Kein Detail, nur Überblick.
-//  Tippen auf Balken: Termin öffnen. Tippen auf Tageszahl: Tagesansicht.
-// ---------------------------------------------------------------------
-const MONTH_MAX_LANES = 4;
-// Farbschema der Monatsbalken (Kontrast zu weißer Schrift jeweils geprüft):
-const FLIGHT_COLOR = "#C2185B"; // Eurowings & Flug = Magenta
-const ALLDAY_COLOR = "#2FA36B"; // Ganztägig/mehrtägig = Grün
-const OTHER_COLOR  = "#64748B"; // alles Übrige = Grau
-// AAA verwendet weiterhin die Akzentfarbe (Blau) aus dem Theme.
-
-// Emoji ohne Variationsselektor – "\u2708\uFE0F" und "\u2708" sollen gleich zählen.
-function baseIcon(s) { return String(s || "").replace(/\uFE0F/g, ""); }
-
-// Reihenfolge ist bewusst: Eurowings/Flug schlägt AAA, AAA schlägt Ganztägig.
-export function monthBarColor(ev, t) {
-  const icon = baseIcon(ev.icon);
-  const title = String(ev.title || "");
-  if (icon === "\u{1F6E9}" || icon === "\u2708" || /\b(eurowings|flug)\b/i.test(title)) return FLIGHT_COLOR;
-  if (icon === "\u{1F3E2}" || /\bAAA\b/.test(title)) return t.accent;
-  if (ev.allDay || (ev._span || 1) > 1) return ALLDAY_COLOR;
-  return OTHER_COLOR;
-}
-
-export function MonthView({ t, ctx, dateISO, occ, onSelect, onPickDay }) {
+export function MonthView({ t, ctx, dateISO, occ, onSelect, onPickDay, onSelectDay, onCreateAt, wide }) {
   const cur = parseISODate(dateISO);
   const year = cur.getFullYear(), month = cur.getMonth();
   const grid = monthGrid(year, month);
   const today = todayISO();
   const weeks = Math.round(grid.length / 7);
-
   const byDay = {};
   for (const e of occ) (byDay[e.date] = byDay[e.date] || []).push(e);
 
-  // Termine einer Woche zu Balken (zusammenhängende Tage je Termin) + Spuren.
-  function weekBars(weekDays) {
-    const isoList = weekDays.map(toISODate);
-    const idxOf = {}; isoList.forEach((iso, i) => { idxOf[iso] = i; });
-    // Schlüssel je VORKOMMEN (id + Startdatum des Vorkommens): sonst würden die
-    // Wiederholungen desselben Termins zu einem einzigen breiten Balken
-    // verschmelzen (z. B. ein tägliches Meeting Mo–Fr).
-    const perId = {};
-    isoList.forEach((iso) => {
-      (byDay[iso] || []).forEach((o) => {
-        const key = o.id + "|" + (o._occStart || o.date);
-        (perId[key] = perId[key] || []).push({ idx: idxOf[iso], o });
-      });
-    });
-    const runs = [];
-    Object.values(perId).forEach((arr) => {
-      arr.sort((a, b) => a.idx - b.idx);
-      let start = null, prev = null, rep = null;
-      arr.forEach((c) => {
-        if (start === null) { start = prev = c.idx; rep = c.o; }
-        else if (c.idx === prev + 1) { prev = c.idx; }
-        else { runs.push({ startIdx: start, span: prev - start + 1, ev: rep }); start = prev = c.idx; rep = c.o; }
-      });
-      if (start !== null) runs.push({ startIdx: start, span: prev - start + 1, ev: rep });
-    });
-    runs.sort((a, b) => a.startIdx - b.startIdx || b.span - a.span || timeToMin(a.ev.start) - timeToMin(b.ev.start));
-    const lanes = []; const placed = []; const overflow = {};
-    runs.forEach((r) => {
-      const end = r.startIdx + r.span - 1;
-      let lane = lanes.findIndex((ranges) => ranges.every(([s, e]) => r.startIdx > e || end < s));
-      if (lane === -1) { lane = lanes.length; lanes.push([]); }
-      if (lane < MONTH_MAX_LANES) { lanes[lane].push([r.startIdx, end]); placed.push({ ...r, lane }); }
-      else { for (let i = r.startIdx; i <= end; i++) overflow[i] = (overflow[i] || 0) + 1; }
-    });
-    return { placed, overflow };
+  const kwW = wide ? 30 : 20;
+  const cols = `${kwW}px repeat(7, minmax(0, 1fr))`;
+
+  const head = (
+    <div style={{ display: "grid", gridTemplateColumns: cols, marginBottom: 4 }}>
+      <div style={{ fontSize: 10, fontWeight: 700, color: t.faint, textAlign: "center", alignSelf: "center" }}>KW</div>
+      {WEEKDAYS.map((w, i) => (
+        <div key={w} style={{ textAlign: "center", fontSize: 12, fontWeight: 650, color: i >= 5 ? t.weekend : t.muted }}>{w}</div>
+      ))}
+    </div>
+  );
+
+  if (wide) {
+    return (
+      <div>
+        {head}
+        <div className="card" style={{ borderRadius: 22, overflow: "hidden" }}>
+          {Array.from({ length: weeks }, (_, w) => {
+            const wDays = grid.slice(w * 7, w * 7 + 7);
+            const runs = weekRuns(wDays, byDay);
+            const { placed, overflow } = placeLanes(runs, 4);
+            return (
+              <div key={w} style={{ display: "grid", gridTemplateColumns: cols, gridTemplateRows: `30px repeat(4, 22px) 18px`, borderTop: w ? `1px solid ${t.borderSoft}` : "none", position: "relative", paddingBottom: 4 }}>
+                <div style={{ gridRow: "1 / -1", gridColumn: 1, display: "grid", placeItems: "center", fontSize: 11, fontWeight: 650, color: t.faint, background: t.mode === "dark" ? "rgba(255,255,255,.03)" : "rgba(15,27,48,.03)" }}>{isoWeek(toISODate(wDays[0]))}</div>
+                {wDays.map((d, i) => {
+                  const iso = toISODate(d), inM = d.getMonth() === month, isT = iso === today, wd = i;
+                  return (
+                    <div key={iso} onClick={() => onCreateAt && onCreateAt(iso, "09:00")} style={{
+                      gridRow: "1 / -1", gridColumn: i + 2, borderLeft: `1px solid ${t.borderSoft}`,
+                      background: wd >= 5 ? hexA(t.weekend, t.mode === "dark" ? 0.05 : 0.035) : "transparent", cursor: onCreateAt ? "copy" : "default",
+                    }}>
+                      <button onClick={(e) => { e.stopPropagation(); onPickDay(iso); }} title="Tagesansicht" style={{
+                        margin: "4px 0 0 6px", minWidth: 26, height: 26, borderRadius: 13, border: "none", cursor: "pointer", fontFamily: "inherit",
+                        background: isT ? t.accent : "transparent", color: isT ? "#fff" : !inM ? t.faint : wd >= 5 ? t.weekend : t.text,
+                        fontSize: 14, fontWeight: isT ? 800 : 600, padding: "0 6px", opacity: inM ? 1 : 0.6,
+                      }}>{d.getDate()}</button>
+                    </div>
+                  );
+                })}
+                {placed.map((p, i) => {
+                  const col = eventColor(p.ev, t);
+                  const bar = p.ev.allDay || isMulti(p.ev);
+                  const sb = softBlock(col, t);
+                  return (
+                    <button key={p.ev.id + "_" + p.startIdx + "_" + i} onClick={() => onSelect(p.ev)} title={`${p.ev.title || "(ohne Titel)"} · ${occTimeLabel(p.ev)}`} style={{
+                      gridColumn: `${p.startIdx + 2} / span ${p.span}`, gridRow: p.lane + 2, zIndex: 1, minWidth: 0,
+                      margin: "1px 3px", borderRadius: 6, border: "none", cursor: "pointer", fontFamily: "inherit",
+                      fontSize: 12, fontWeight: 600, textAlign: "left", padding: "0 6px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
+                      display: "flex", alignItems: "center", gap: 5,
+                      ...(bar ? { background: sb.bg, color: sb.ink, borderLeft: `3px solid ${sb.stripe}` } : { background: "transparent", color: t.text }),
+                    }}>
+                      {!bar && <Dot color={col} size={7} />}
+                      {!bar && <span style={{ color: t.muted, fontVariantNumeric: "tabular-nums", flex: "none" }}>{p.ev.start}</span>}
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{p.ev.title || "(ohne Titel)"}</span>
+                    </button>
+                  );
+                })}
+                {Object.keys(overflow).map((idx) => (
+                  <button key={"of" + idx} onClick={() => onPickDay(toISODate(wDays[Number(idx)]))} style={{
+                    gridColumn: `${Number(idx) + 2} / span 1`, gridRow: 6, zIndex: 1, fontSize: 11.5, fontWeight: 700, color: t.accentText,
+                    background: "none", border: "none", cursor: "pointer", fontFamily: "inherit", textAlign: "left", padding: "0 9px",
+                  }}>+{overflow[idx]} weitere</button>
+                ))}
+              </div>
+            );
+          })}
+        </div>
+        <Legend t={t} style={{ marginTop: 12 }} />
+      </div>
+    );
   }
 
-  const cols = "20px repeat(7,1fr)";
-  const weekendTint = t.mode === "dark" ? "rgba(229,115,154,.10)" : "rgba(229,115,154,.08)";
-  // KW-Spalte dezent grau hinterlegen, damit sie sich von den Tagen abhebt.
-  const kwTint = t.mode === "dark" ? "rgba(255,255,255,.09)" : "rgba(21,34,56,.085)";
+  // ---- iPhone ----
+  const selItems = (byDay[dateISO] || []);
+  const selD = parseISODate(dateISO);
   return (
     <div>
-      {/* Die KW-Spalte wird als EIN durchgehender Streifen hinterlegt (nicht je
-          Woche einzeln), damit sie als zusammenhaengende Spalte wirkt. */}
-      <div style={{ position: "relative" }}>
-        <div aria-hidden style={{
-          position: "absolute", left: 0, top: 0, bottom: 0, width: 20,
-          background: kwTint, borderRadius: 6, pointerEvents: "none",
-        }} />
-      {/* Wochentagskopf */}
-      <div style={{ display: "grid", gridTemplateColumns: cols, gap: 3, marginBottom: 2 }}>
-        <div style={{
-          textAlign: "center", fontSize: 8.5, fontWeight: 800, color: t.muted,
-          alignSelf: "stretch", position: "relative",
-          display: "flex", alignItems: "center", justifyContent: "center",
-        }}>KW</div>
-        {WEEKDAYS.map((w, i) => (
-          <div key={w} style={{ textAlign: "center", fontSize: 10, fontWeight: 800, color: i >= 5 ? "#E5739A" : t.muted }}>{w}</div>
-        ))}
-      </div>
-
-      {Array.from({ length: weeks }).map((_, w) => {
-        const weekDays = grid.slice(w * 7, w * 7 + 7);
-        const { placed, overflow } = weekBars(weekDays);
-        const ofIdx = Object.keys(overflow);
-        return (
-          <div key={"w" + w} className="cal-week" style={{ position: "relative", borderTop: `1px solid ${t.borderSoft}`, paddingTop: 2, marginBottom: 3 }}>
-            {/* Wochenend-Hintergrund (dezent) */}
-            <div aria-hidden style={{ position: "absolute", inset: 0, display: "grid", gridTemplateColumns: cols, gap: 3, pointerEvents: "none" }}>
-              <div />
-              {weekDays.map((d, di) => {
-                const wd = (d.getDay() + 6) % 7;
-                return <div key={di} style={{ background: wd >= 5 ? weekendTint : "transparent", borderRadius: 4 }} />;
-              })}
-            </div>
-            {/* KW-Zahl: ueber die volle Hoehe der Wochenzeile mittig */}
-            <div style={{
-              position: "absolute", left: 0, top: 0, bottom: 0, width: 20, zIndex: 2,
-              display: "flex", alignItems: "center", justifyContent: "center",
-              fontSize: 9, fontWeight: 700, color: t.muted, pointerEvents: "none",
-            }}>{isoWeek(toISODate(weekDays[0]))}</div>
-            <div style={{ position: "relative", zIndex: 1 }}>
-            {/* Tageszahlen */}
-            <div style={{ display: "grid", gridTemplateColumns: cols, gap: 3, alignItems: "center" }}>
-              <div />{/* KW-Zahl wird darueber mittig ueber die ganze Wochenhoehe gesetzt */}
-              {weekDays.map((d) => {
-                const iso = toISODate(d); const inMonth = d.getMonth() === month; const isToday = iso === today; const wd = (d.getDay() + 6) % 7;
+      {head}
+      <div className="card" style={{ borderRadius: 22, padding: "4px 0 6px" }}>
+        {Array.from({ length: weeks }, (_, w) => {
+          const wDays = grid.slice(w * 7, w * 7 + 7);
+          // Mehrtägige Termine als dünne Balken, alle anderen als Punkte
+          const multiRuns = weekRuns(wDays, Object.fromEntries(wDays.map((d) => {
+            const iso = toISODate(d); return [iso, (byDay[iso] || []).filter(isMulti)];
+          })));
+          const { placed } = placeLanes(multiRuns, 2);
+          return (
+            <div key={w} style={{ display: "grid", gridTemplateColumns: cols, gridTemplateRows: "38px 9px 6px 6px", position: "relative" }}>
+              <div style={{ gridRow: "1 / -1", gridColumn: 1, display: "grid", placeItems: "center", fontSize: 10, fontWeight: 650, color: t.faint }}>{isoWeek(toISODate(wDays[0]))}</div>
+              {wDays.map((d, i) => {
+                const iso = toISODate(d), inM = d.getMonth() === month, isT = iso === today, sel = iso === dateISO;
+                const dots = (byDay[iso] || []).filter((o) => !isMulti(o));
                 return (
-                  <button key={iso} onClick={() => onPickDay(iso)} title="Tagesansicht öffnen" style={{
-                    background: "none", border: "none", cursor: "pointer", padding: "2px 0", fontFamily: "inherit", textAlign: "center",
+                  <button key={iso} onClick={() => onSelectDay(iso)} aria-pressed={sel} aria-label={`${d.getDate()}. ${MONTHS[d.getMonth()]}, ${(byDay[iso] || []).length} Termine`} style={{
+                    gridRow: "1 / -1", gridColumn: i + 2, background: "none", border: "none", cursor: "pointer", fontFamily: "inherit",
+                    display: "flex", flexDirection: "column", alignItems: "center", padding: "3px 0 0", gap: 2, minWidth: 0,
                   }}>
-                    <span className="cal-daynum" style={{
-                      display: "inline-block", width: 19, height: 19, lineHeight: "19px", borderRadius: "50%", fontSize: 12,
-                      fontWeight: isToday ? 800 : 600, background: isToday ? t.accent : "transparent",
-                      color: isToday ? "#fff" : !inMonth ? t.faint : wd >= 5 ? "#E5739A" : t.text, opacity: inMonth ? 1 : 0.55,
+                    <span style={{
+                      width: 32, height: 32, borderRadius: "50%", display: "grid", placeItems: "center", fontSize: 16,
+                      fontWeight: isT || sel ? 750 : 550,
+                      background: sel ? (isT ? t.accent : t.segOn) : "transparent",
+                      boxShadow: sel && !isT ? `inset 0 1px 0 ${t.glassHi}, 0 2px 8px rgba(0,0,0,.15)` : "none",
+                      color: sel && isT ? "#fff" : isT ? t.accentText : !inM ? t.faint : i >= 5 ? t.weekend : t.text, opacity: inM ? 1 : 0.55,
                     }}>{d.getDate()}</span>
+                    <span style={{ display: "flex", gap: 2.5, height: 6 }}>
+                      {dots.slice(0, 3).map((o, k) => <span key={k} style={{ width: 5.5, height: 5.5, borderRadius: "50%", background: eventColor(o, t), opacity: inM ? 1 : 0.5 }} />)}
+                    </span>
                   </button>
                 );
               })}
-            </div>
-            {/* Balken */}
-            <div className="cal-bars" style={{ display: "grid", gridTemplateColumns: cols, gridAutoRows: 15, gap: 2, padding: "2px 0 1px" }}>
-              {placed.map((p, i) => {
-                // Farbe nach Kategorie (Flug/AAA/Ganztägig/Sonstiges).
-                // WICHTIG: monthBarColor nutzt die echte Termindauer (_span) – p.span ist
-                // nur die Länge des Balkens INNERHALB dieser Woche. Sonst bekäme ein
-                // über den Wochenwechsel laufender Termin zwei verschiedene Farben.
-                const bg = monthBarColor(p.ev, t);
-                const type = ctx.typeById(p.ev.typeId);
-                // Emoji = wie in der Schnellanlage gewählt (ev.icon), sonst Terminart-Icon
-                const icon = p.ev.icon || (type && type.icon) || "📌";
-                return (
-                  <button key={p.ev.id + "_" + p.startIdx + "_" + i} className="cal-bar" onClick={() => onSelect(p.ev)}
-                    title={`${p.ev.title || "(ohne Titel)"} · ${occTimeLabel(p.ev)}`} style={{
-                    gridColumn: `${p.startIdx + 2} / span ${p.span}`, gridRow: p.lane + 1,
-                    background: bg, color: "#fff", border: "none", borderRadius: 4, fontSize: 9.5, fontWeight: 700,
-                    padding: "0 3px", overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis",
-                    cursor: "pointer", fontFamily: "inherit", lineHeight: "15px", textAlign: p.span > 1 ? "center" : "left",
-                  }}><span style={{ fontWeight: 400 }}>{icon}</span> {p.ev.title || "(ohne Titel)"}</button>
-                );
-              })}
-              {ofIdx.map((idx) => (
-                <button key={"of" + idx} className="cal-more" onClick={() => onPickDay(toISODate(weekDays[Number(idx)]))}
-                  title="Alle Termine des Tages öffnen" style={{
-                    gridColumn: `${Number(idx) + 2} / span 1`, gridRow: MONTH_MAX_LANES + 1,
-                    fontSize: 11, fontWeight: 800, color: t.accentText, textAlign: "center", lineHeight: "20px",
-                    background: "none", border: "none", cursor: "pointer", fontFamily: "inherit", padding: 0,
-                  }}>+{overflow[idx]}</button>
+              {placed.map((p, i) => (
+                <span key={i} style={{
+                  gridColumn: `${p.startIdx + 2} / span ${p.span}`, gridRow: p.lane + 3, alignSelf: "center",
+                  height: 4, borderRadius: 2, margin: "0 4px", background: eventColor(p.ev, t), pointerEvents: "none", opacity: 0.9,
+                }} />
               ))}
             </div>
-            </div>
-          </div>
-        );
-      })}
+          );
+        })}
       </div>
-      <div style={{ marginTop: 8, fontSize: 11, color: t.faint, textAlign: "center" }}>
-        <div style={{ display: "flex", justifyContent: "center", gap: 14, marginBottom: 4, flexWrap: "wrap" }}>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-            <span style={{ width: 11, height: 11, borderRadius: 3, background: FLIGHT_COLOR, display: "inline-block" }} />Eurowings/Flug
-          </span>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-            <span style={{ width: 11, height: 11, borderRadius: 3, background: t.accent, display: "inline-block" }} />AAA
-          </span>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-            <span style={{ width: 11, height: 11, borderRadius: 3, background: ALLDAY_COLOR, display: "inline-block" }} />Ganztägig
-          </span>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-            <span style={{ width: 11, height: 11, borderRadius: 3, background: OTHER_COLOR, display: "inline-block" }} />Sonstiges
-          </span>
-        </div>
-        Balken antippen = Termin · Tageszahl antippen = Tagesansicht
-      </div>
+      <SectionHead t={t} title={`${WEEKDAYS_LONG[wdIdx(selD)]}, ${selD.getDate()}. ${MONTHS[selD.getMonth()]}`} count={selItems.length || null}
+        action="Tag öffnen" onAction={() => onPickDay(dateISO)} />
+      {selItems.length === 0
+        ? <Empty t={t} icon="🗓️" text="Keine Termine an diesem Tag.">
+            {onCreateAt && <div style={{ marginTop: 12 }}><Pill t={t} onClick={() => onCreateAt(dateISO, "09:00")}><Icon name="plus" size={17} />Termin eintragen</Pill></div>}
+          </Empty>
+        : selItems.map((ev, i) => <EventRow key={ev.id + i} t={t} ev={ev} ctx={ctx} onClick={() => onSelect(ev)} />)}
+      <Legend t={t} style={{ marginTop: 14 }} />
     </div>
   );
 }
 
-// ---------------------------------------------------------------------
-//  DASHBOARD / STARTSEITE
-// ---------------------------------------------------------------------
-// Auf Modulebene definiert (NICHT im Render-Body): sonst entsteht bei jedem
-// Rendern ein neuer Komponententyp und React baut den Teilbaum komplett neu auf.
-function Section({ t, ctx, onSelect, title, items, empty, badge }) {
-  return (
-    <div style={{ marginBottom: 18 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-        <h3 style={{ margin: 0, fontSize: 15, fontWeight: 800, color: t.text }}>{title}</h3>
-        {badge != null && <span style={{ fontSize: 12, fontWeight: 700, color: t.muted }}>({badge})</span>}
+// =====================================================================
+//  HEUTE
+// =====================================================================
+function relTime(ts) {
+  const min = Math.floor((Date.now() - ts) / 60000);
+  if (min < 1) return "gerade eben";
+  if (min < 60) return `vor ${min} Min.`;
+  const h = Math.floor(min / 60);
+  if (h < 24) return `vor ${h} Std.`;
+  return Math.floor(h / 24) === 1 ? "gestern" : `vor ${Math.floor(h / 24)} Tagen`;
+}
+function startDate(o) { return new Date(`${o._occStart || o.date}T${o.allDay ? "00:00" : o.start || "00:00"}:00`); }
+function endDate(o) {
+  const s = parseISODate(o._occStart || o.date);
+  const e = addDays(s, (o._span || 1) - 1);
+  return new Date(`${toISODate(e)}T${o.allDay ? "23:59" : o.end || "23:59"}:00`);
+}
+function countdown(ms) {
+  const min = Math.max(0, Math.round(ms / 60000));
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60), m = min % 60;
+  if (h < 24) return m ? `${h} h ${m} min` : `${h} h`;
+  const d = Math.round(h / 24);
+  return d === 1 ? "1 Tag" : `${d} Tagen`;
+}
+
+export function TodayView({ t, ctx, events, tasks, setTasks, gossip = [], shoppingOpen = 0, onSelect, onOpenList, onPickDay, wide }) {
+  const [now, setNow] = React.useState(() => new Date());
+  React.useEffect(() => { const iv = setInterval(() => setNow(new Date()), 30000); return () => clearInterval(iv); }, []);
+  const today = todayISO();
+  const base = parseISODate(today);
+  const tomorrow = toISODate(addDays(base, 1));
+  const weekEnd = toISODate(addDays(base, 7));
+  const occ = React.useMemo(() => occurrencesInRange(events, today, weekEnd), [events, today, weekEnd]);
+
+  const todays = occ.filter((e) => e.date === today);
+  const tomorrows = occ.filter((e) => e.date === tomorrow);
+  const later = [], seenL = new Set();
+  for (const o of occ) {
+    if (o.date <= tomorrow) continue;
+    const k = o.id + "_" + o._occStart; if (seenL.has(k)) continue; seenL.add(k);
+    later.push(o);
+  }
+
+  // „Als Nächstes": läuft gerade oder beginnt als Nächstes (mit Uhrzeit)
+  const nowMs = now.getTime();
+  const candidates = [], seenN = new Set();
+  for (const o of occ) {
+    if (o.allDay) continue;
+    const k = o.id + "_" + o._occStart; if (seenN.has(k)) continue; seenN.add(k);
+    const s = startDate(o).getTime(), e = endDate(o).getTime();
+    if (e > nowMs) candidates.push({ o, s, e });
+  }
+  candidates.sort((a, b) => a.s - b.s);
+  const next = candidates[0] || null;
+  const running = next && next.s <= nowMs;
+
+  const due = tasks.filter((x) => !x.done && x.due && x.due <= tomorrow)
+    .sort((a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : 0));
+  const openTasks = tasks.filter((x) => !x.done).length;
+
+  const cutoff = Date.now() - 2 * 86400000;
+  const recent = [
+    ...events.map((x) => ({ kind: "event", item: x, ts: x.createdAt, title: x.title, who: x.creatorId, icon: x.icon || ctx.typeById(x.typeId)?.icon || "📅", label: "Termin" })),
+    ...gossip.map((x) => ({ kind: "gossip", item: x, ts: x.createdAt, title: x.title, who: x.addedBy, icon: "🍵", label: "Gossip" })),
+  ].filter((r) => r.ts && r.ts >= cutoff && r.who !== ctx.activeUserId).sort((a, b) => b.ts - a.ts).slice(0, 5);
+
+  function toggleTask(id) { setTasks(tasks.map((x) => (x.id === id ? { ...x, done: !x.done } : x))); }
+
+  const hero = next && (() => {
+    const ev = next.o, col = eventColor(ev, t);
+    const ic = evIcon(ev, ctx);
+    const addr = ev.address || ev.location;
+    const sameDay = ev.date === today;
+    const when = sameDay ? `${ev.start}–${ev.end}` : `${ev.date === tomorrow ? "Morgen" : WEEKDAYS_LONG[wdIdx(parseISODate(ev.date))]}, ${ev.start}–${ev.end}`;
+    const prio = ev.priority ? priorityById(ev.priority) : null;
+    return (
+      <div className="card" style={{ borderRadius: 26, padding: "16px 16px 14px", marginTop: 16, position: "relative", overflow: "hidden" }}>
+        <div aria-hidden style={{ position: "absolute", inset: 0, background: `radial-gradient(120% 90% at 0% 0%, ${hexA(col, t.mode === "dark" ? 0.32 : 0.16)}, transparent 60%)`, pointerEvents: "none" }} />
+        <div style={{ position: "relative" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 700, color: col, textTransform: "uppercase", letterSpacing: ".05em" }}>
+            {running ? <><span className="pulse-dot" style={{ width: 8, height: 8, borderRadius: "50%", background: col }} />Läuft gerade</> : "Als Nächstes"}
+            <span style={{ marginLeft: "auto", textTransform: "none", letterSpacing: 0, fontSize: 14, color: t.text, fontWeight: 700 }}>
+              {running ? `noch ${countdown(next.e - nowMs)}` : `in ${countdown(next.s - nowMs)}`}
+            </span>
+          </div>
+          <button onClick={() => onSelect(ev)} style={{ display: "block", width: "100%", background: "none", border: "none", padding: 0, textAlign: "left", cursor: "pointer", fontFamily: "inherit", color: t.text, marginTop: 8 }}>
+            <div style={{ fontSize: 24, fontWeight: 780, letterSpacing: "-.02em", lineHeight: 1.15 }}>{ic && <span aria-hidden>{ic} </span>}{ev.title || "(ohne Titel)"}{prio && <span style={{ fontSize: 12, marginLeft: 6, verticalAlign: "middle" }}>{prio.dot}</span>}</div>
+            <div style={{ fontSize: 15.5, color: t.muted, marginTop: 4, fontWeight: 550, fontVariantNumeric: "tabular-nums" }}>
+              {when}{ev.location ? ` · ${ev.location}` : ""}
+            </div>
+          </button>
+          <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap", alignItems: "center" }}>
+            {addr && (
+              <a href={appleMapsLink(addr)} target="_blank" rel="noopener noreferrer" className="glass press" style={{
+                display: "inline-flex", alignItems: "center", gap: 6, minHeight: 38, padding: "0 14px", borderRadius: 999,
+                color: t.text, fontSize: 14, fontWeight: 650, textDecoration: "none",
+              }}><Icon name="nav" size={16} />Route</a>
+            )}
+            {ev.reminder && ev.reminder !== "none" && (
+              <span className="glass-flat" style={{ display: "inline-flex", alignItems: "center", gap: 6, minHeight: 38, padding: "0 12px", borderRadius: 999, fontSize: 13.5, color: t.muted, fontWeight: 600 }}>
+                <Icon name="bell" size={15} />Erinnerung
+              </span>
+            )}
+            <span style={{ flex: 1 }} />
+            <UserAvatar user={ctx.userById(ev.creatorId)} size={26} />
+          </div>
+        </div>
       </div>
-      {items.length === 0 ? (
-        <div style={{ fontSize: 13, color: t.faint, padding: "6px 0" }}>{empty}</div>
-      ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          {items.map((ev, i) => <EventChip key={ev.id + i} t={t} ev={ev} ctx={ctx} onClick={() => onSelect(ev)} showDate />)}
+    );
+  })();
+
+  const listsCard = (
+    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginTop: 12 }}>
+      {[
+        { id: "shopping", icon: "🛒", label: "Einkauf", n: shoppingOpen, sub: shoppingOpen ? "offen" : "alles erledigt" },
+        { id: "tasks", icon: "✅", label: "Aufgaben", n: openTasks, sub: openTasks ? "offen" : "alles erledigt" },
+      ].map((c) => (
+        <button key={c.id} onClick={() => onOpenList(c.id)} className="card press" style={{
+          borderRadius: 20, padding: "12px 14px", textAlign: "left", cursor: "pointer", fontFamily: "inherit", color: t.text,
+          display: "flex", alignItems: "center", gap: 10,
+        }}>
+          <span style={{ fontSize: 22 }}>{c.icon}</span>
+          <span style={{ flex: 1, minWidth: 0 }}>
+            <span style={{ display: "block", fontSize: 13, color: t.muted, fontWeight: 600 }}>{c.label}</span>
+            <span style={{ display: "block", fontSize: 18, fontWeight: 750 }}>{c.n || "✓"} <span style={{ fontSize: 13, fontWeight: 550, color: t.muted }}>{c.n ? c.sub : ""}</span></span>
+          </span>
+          <Icon name="chevronRight" size={18} style={{ color: t.faint }} />
+        </button>
+      ))}
+    </div>
+  );
+
+  const left = (
+    <>
+      {hero}
+      {!next && todays.length === 0 && (
+        <div className="card" style={{ borderRadius: 26, padding: "18px 16px", marginTop: 16, fontSize: 16, color: t.muted }}>
+          <div style={{ fontSize: 22, fontWeight: 750, color: t.text, marginBottom: 4 }}>Freie Bahn ☀️</div>
+          In den nächsten 7 Tagen steht nichts mit Uhrzeit an.
         </div>
       )}
-    </div>
+      {listsCard}
+      {due.length > 0 && (
+        <>
+          <SectionHead t={t} title="Fällige Aufgaben" count={due.length} action="Alle" onAction={() => onOpenList("tasks")} />
+          <div className="card" style={{ borderRadius: 20, overflow: "hidden", marginBottom: 8 }}>
+            {due.map((x, i) => {
+              const overdue = x.due < today;
+              const who = ctx.userById(x.assigneeId);
+              return (
+                <div key={x.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 14px", borderTop: i ? `1px solid ${t.borderSoft}` : "none" }}>
+                  <button onClick={() => toggleTask(x.id)} aria-label={`„${x.title}" erledigt`} style={{
+                    width: 44, height: 44, margin: "-9px -6px -9px -10px", padding: 0, border: "none", background: "none",
+                    cursor: "pointer", flex: "none", display: "grid", placeItems: "center",
+                  }}><span style={{ width: 24, height: 24, borderRadius: "50%", border: `2px solid ${overdue ? t.danger : t.faint}` }} /></button>
+                  <span style={{ flex: 1, minWidth: 0 }}>
+                    <span style={{ display: "block", fontSize: 15.5, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{x.title}</span>
+                    <span style={{ fontSize: 12.5, color: overdue ? t.danger : t.muted, fontWeight: overdue ? 700 : 500 }}>
+                      {overdue ? `überfällig seit ${dm(x.due)}` : x.due === today ? "heute fällig" : "morgen fällig"}
+                    </span>
+                  </span>
+                  {who && <UserAvatar user={who} size={22} title={`Verantwortlich: ${who.name}`} />}
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
+    </>
   );
-}
 
-export function Dashboard({ t, ctx, allEvents, occ7, tasks, gossip = [], onSelect, onOpenTab }) {
-  const today = todayISO();
-  const tomorrow = toISODate(addDays(parseISODate(today), 1));
-  const todays = occ7.filter((e) => e.date === today);
-  const tomorrows = occ7.filter((e) => e.date === tomorrow);
-
-  // „Zuletzt hinzugefügt": Termine und Gossip nach createdAt, neueste zuerst.
-  const RECENT_DAYS = 2, RECENT_MAX = 8;
-  const cutoff = Date.now() - RECENT_DAYS * 86400000;
-  const recent = [
-    ...allEvents.map((x) => ({ kind: "event", item: x, ts: x.createdAt, title: x.title,
-      who: x.creatorId, icon: x.icon || (ctx.typeById(x.typeId)?.icon) || "📅", label: "Termin" })),
-    ...gossip.map((x) => ({ kind: "gossip", item: x, ts: x.createdAt, title: x.title,
-      who: x.addedBy, icon: "🍵", label: "Gossip" })),
-  ].filter((r) => r.ts && r.ts >= cutoff).sort((a, b) => b.ts - a.ts).slice(0, RECENT_MAX);
-
-  function relTime(ts) {
-    const min = Math.floor((Date.now() - ts) / 60000);
-    if (min < 1) return "gerade eben";
-    if (min < 60) return `vor ${min} Min`;
-    const h = Math.floor(min / 60);
-    if (h < 24) return `vor ${h} Std`;
-    const d = Math.floor(h / 24);
-    if (d === 1) return "gestern";
-    if (d < 7) return `vor ${d} Tagen`;
-    const dt = new Date(ts);
-    return `${String(dt.getDate()).padStart(2, "0")}.${String(dt.getMonth() + 1).padStart(2, "0")}.`;
-  }
-  function openRecent(r) {
-    if (r.kind === "event") onSelect(r.item);
-    else if (onOpenTab) onOpenTab(r.kind === "task" ? "tasks" : "gossip");
-  }
-
-  return (
-    <div>
-      {/* Zuletzt hinzugefügt */}
-      <div style={{ marginBottom: 18 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-          <h3 style={{ margin: 0, fontSize: 15, fontWeight: 800, color: t.text }}>🆕 Zuletzt hinzugefügt</h3>
-          {recent.length > 0 && <span style={{ fontSize: 12, fontWeight: 700, color: t.muted }}>({recent.length})</span>}
-        </div>
-        {recent.length === 0 ? (
-          <div style={{ fontSize: 13, color: t.faint, padding: "6px 0" }}>Nichts Neues in den letzten 2 Tagen.</div>
-        ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+  const right = (
+    <>
+      <SectionHead t={t} title="Heute" count={todays.length || null} action="Tag öffnen" onAction={() => onPickDay(today)} />
+      {todays.length === 0 ? <Empty t={t} icon="🌤️" text="Heute keine Termine." />
+        : todays.map((ev, i) => {
+          const past = !ev.allDay && !isMulti(ev) && endDate(ev).getTime() < nowMs;
+          return <EventRow key={ev.id + i} t={t} ev={ev} ctx={ctx} onClick={() => onSelect(ev)} dim={past} />;
+        })}
+      <SectionHead t={t} title="Morgen" count={tomorrows.length || null} action="Tag öffnen" onAction={() => onPickDay(tomorrow)} />
+      {tomorrows.length === 0 ? <Empty t={t} icon="🛋️" text="Morgen keine Termine." />
+        : tomorrows.map((ev, i) => <EventRow key={ev.id + i} t={t} ev={ev} ctx={ctx} onClick={() => onSelect(ev)} />)}
+      {later.length > 0 && (
+        <>
+          <SectionHead t={t} title="Später diese Woche" count={later.length} />
+          {later.slice(0, 8).map((ev, i) => {
+            const d = parseISODate(ev.date);
+            return <EventRow key={ev.id + i} t={t} ev={ev} ctx={ctx} onClick={() => onSelect(ev)} dateLabel={`${WEEKDAYS[wdIdx(d)]} ${d.getDate()}.`} />;
+          })}
+        </>
+      )}
+      {recent.length > 0 && (
+        <>
+          <SectionHead t={t} title="Neu von anderen" count={recent.length} />
+          <div className="card" style={{ borderRadius: 20, overflow: "hidden" }}>
             {recent.map((r, i) => {
               const who = ctx.userById(r.who);
               return (
-                <button key={r.kind + (r.item.id || i)} onClick={() => openRecent(r)} style={{
-                  display: "flex", alignItems: "center", gap: 9, width: "100%", textAlign: "left",
-                  background: t.surface, border: `1px solid ${t.cardBorder}`, boxShadow: t.cardShadow, borderRadius: 10,
-                  padding: "8px 11px", cursor: "pointer", fontFamily: "inherit", color: t.text,
+                <button key={r.kind + r.item.id} onClick={() => (r.kind === "event" ? onSelect(r.item) : onOpenList("gossip"))} style={{
+                  display: "flex", alignItems: "center", gap: 11, width: "100%", textAlign: "left", background: "none", border: "none",
+                  borderTop: i ? `1px solid ${t.borderSoft}` : "none", padding: "10px 14px", cursor: "pointer", fontFamily: "inherit", color: t.text,
                 }}>
-                  <span style={{ fontSize: 17, flex: "none" }}>{r.icon}</span>
+                  <span style={{ fontSize: 19, flex: "none" }}>{r.icon}</span>
                   <span style={{ flex: 1, minWidth: 0 }}>
-                    <span style={{
-                      display: "block", fontWeight: 700, fontSize: 13.5, overflow: "hidden",
-                      textOverflow: "ellipsis", whiteSpace: "nowrap",
-                    }}>{r.title || "(ohne Titel)"}</span>
-                    <span style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 2, fontSize: 11.5, color: t.muted }}>
-                      <span style={{ fontWeight: 700 }}>{r.label}</span>
-                      {who && <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                        <span style={{ display: "inline-block", width: 8, height: 8, borderRadius: "50%", background: who.color }} />
-                        {who.name}
-                      </span>}
-                      <span>· {relTime(r.ts)}</span>
-                    </span>
+                    <span style={{ display: "block", fontWeight: 600, fontSize: 15, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.title || "(ohne Titel)"}</span>
+                    <span style={{ fontSize: 12.5, color: t.muted }}>{r.label}{who ? ` · ${who.name}` : ""} · {relTime(r.ts)}</span>
                   </span>
-                  <span style={{ flex: "none", fontSize: 15, color: t.faint }}>›</span>
+                  <Icon name="chevronRight" size={17} style={{ color: t.faint }} />
                 </button>
               );
             })}
           </div>
-        )}
-      </div>
-
-      <Section t={t} ctx={ctx} onSelect={onSelect} title="Heute" items={todays} empty="Heute keine Termine." badge={todays.length} />
-      <Section t={t} ctx={ctx} onSelect={onSelect} title="Morgen" items={tomorrows} empty="Morgen keine Termine." badge={tomorrows.length} />
-    </div>
+        </>
+      )}
+    </>
   );
+
+  if (wide) {
+    return (
+      <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", gap: 22, alignItems: "start" }}>
+        <div>{left}</div>
+        <div>{right}</div>
+      </div>
+    );
+  }
+  return <div>{left}{right}</div>;
 }
 
-// ---------------------------------------------------------------------
-//  ARBEIT – alle Termine der Kategorien AAA, Eurowings, Flug, Meeting und
-//  Simulator automatisch gesammelt, nach Monat gruppiert.
-// ---------------------------------------------------------------------
+// =====================================================================
+//  ARBEIT – AAA, Eurowings, Flug, Meeting, Simulator automatisch gesammelt.
+//  Liste nach Kalenderwoche (mit Summe der Dienstzeit), Woche, Monat.
+// =====================================================================
 const WORK_RANGE_DAYS = 365;
-
-// Mehrtägige Termine liefert occurrencesInRange je Tag – für Listen/Zähler nur EINMAL.
 function uniqueOcc(list) {
   const seen = new Set(), out = [];
   for (const o of list) {
@@ -706,47 +766,47 @@ function uniqueOcc(list) {
   }
   return out;
 }
-
-// Stand des Arbeit-Tabs beim Wechsel in andere Tabs merken. Bewusst nur im
-// Arbeitsspeicher: ein Neustart der App beginnt wieder mit der Woche. Nach
-// längerer Pause (App im Hintergrund) ebenfalls frisch starten.
+// Mehrtägig mit Uhrzeit (z. B. Kurs 30.–31. 08:00–16:00) zählt als
+// tägliche Blöcke; nur über Mitternacht (Ende vor Beginn) zählt durchgehend.
+function occMinutes(o) {
+  if (o.allDay) return 0;
+  const span = o._span || 1, d = timeToMin(o.end) - timeToMin(o.start);
+  const m = span > 1 && d > 0 ? span * d : (span - 1) * 1440 + d;
+  return m > 0 ? m : 0;
+}
+function occDurLabel(o) {
+  const span = o._span || 1, d = timeToMin(o.end) - timeToMin(o.start);
+  if (o.allDay) return span > 1 ? `${span} Tage` : "";
+  return span > 1 && d > 0 ? `${span} × ${fmtDuration(d)}` : fmtDuration(occMinutes(o));
+}
+// Stand des Arbeit-Tabs merken (nur im Arbeitsspeicher, 30 Min.)
 const WORK_MEMORY_MS = 30 * 60 * 1000;
 let workMemory = null;
 
-export function WorkView({ t, ctx, events, onSelect, onPickDay, onImport, initialMode = "week" }) {
+export function WorkView({ t, ctx, events, mode, setMode, onSelect, onPickDay, onCreateAt, wide, bottomPad }) {
   const today = todayISO();
-  const [mem] = React.useState(() =>
-    (workMemory && Date.now() - workMemory.ts < WORK_MEMORY_MS ? workMemory : null));
-  const [mode, setMode] = React.useState(mem ? mem.mode : initialMode); // week | month | list – Standard: Woche
+  const [mem] = React.useState(() => (workMemory && Date.now() - workMemory.ts < WORK_MEMORY_MS ? workMemory : null));
   const [cat, setCat] = React.useState(mem ? mem.cat : "all");
   const [past, setPast] = React.useState(mem ? mem.past : false);
-  // Gemeinsamer Bezugstag für Woche und Monat (Wechsel behält den Zeitraum bei)
   const [anchorISO, setAnchorISO] = React.useState(mem ? mem.anchorISO : today);
-  React.useEffect(() => {
-    workMemory = { mode, cat, past, anchorISO, ts: Date.now() };
-  }, [mode, cat, past, anchorISO]);
-  // Beim Verlassen des Tabs Zeitstempel erneuern (Pause zählt ab hier)
+  React.useEffect(() => { workMemory = { cat, past, anchorISO, ts: Date.now() }; }, [cat, past, anchorISO]);
   React.useEffect(() => () => { if (workMemory) workMemory.ts = Date.now(); }, []);
 
   const work = React.useMemo(
-    () => events.filter((e) => workCategoryOf(e)).map((e) => ({ ...e, _cat: workCategoryOf(e).id })),
-    [events]);
+    () => events.filter((e) => workCategoryOf(e)).map((e) => ({ ...e, _cat: workCategoryOf(e).id })), [events]);
 
-  // Liste: kommende bzw. vergangene 12 Monate
   const listOcc = React.useMemo(() => {
     if (mode !== "list") return [];
-    const base = parseISODate(today);
-    const from = past ? toISODate(addDays(base, -WORK_RANGE_DAYS)) : today;
-    const to = past ? toISODate(addDays(base, -1)) : toISODate(addDays(base, WORK_RANGE_DAYS));
+    const b = parseISODate(today);
+    const from = past ? toISODate(addDays(b, -WORK_RANGE_DAYS)) : today;
+    const to = past ? toISODate(addDays(b, -1)) : toISODate(addDays(b, WORK_RANGE_DAYS));
     const out = uniqueOcc(occurrencesInRange(work, from, to));
-    return past ? out.reverse() : out; // Vergangene: neueste zuerst
+    return past ? out.reverse() : out;
   }, [work, mode, past, today]);
 
-  // Woche: Mo–So der gewählten Woche (mehrtägige Termine an jedem Tag)
   const anchor = parseISODate(anchorISO);
   const ws = startOfWeek(anchor);
   const wsISO = toISODate(ws), weISO = toISODate(addDays(ws, 6));
-  // Monat: komplettes Raster (inkl. Randtage), gezählt wird nur der Monat selbst
   const mY = anchor.getFullYear(), mM = anchor.getMonth();
   const grid = monthGrid(mY, mM);
   const gsISO = toISODate(grid[0]), geISO = toISODate(grid[grid.length - 1]);
@@ -767,7 +827,6 @@ export function WorkView({ t, ctx, events, onSelect, onPickDay, onImport, initia
   const shownCount = cat === "all" ? base.length : (counts[cat] || 0);
   const catInfo = WORK_CATEGORIES.find((c) => c.id === cat);
 
-  // Leere Woche/Monat: nächsten passenden Termin danach suchen (Sprung-Knopf)
   const rangeEnd = mode === "week" ? weISO : meISO;
   const nextOcc = React.useMemo(() => {
     if (mode === "list" || shownCount > 0) return null;
@@ -776,140 +835,91 @@ export function WorkView({ t, ctx, events, onSelect, onPickDay, onImport, initia
     return occurrencesInRange(work.filter((o) => cat === "all" || o._cat === cat), from, to)[0] || null;
   }, [work, mode, shownCount, rangeEnd, cat]);
 
-  // Hierarchie: nur der Ansichts-Umschalter ist vollflächig blau; Unterauswahl
-  // (Kommend/Vergangen, Kategorien) ist getönt – sonst konkurrieren drei
-  // gleich starke blaue Flächen untereinander.
-  const tint = hexA(t.accent, t.mode === "dark" ? 0.28 : 0.12);
-  const selText = t.mode === "dark" ? t.accentText : t.navy;
-  const seg = (active, sub) => ({
-    flex: "1 1 0", border: "none", borderRadius: 8, minHeight: 40, padding: "0 12px", cursor: "pointer",
-    fontFamily: "inherit", fontSize: 14, fontWeight: active ? 800 : 700, whiteSpace: "nowrap",
-    background: active ? (sub ? tint : t.accent) : "transparent",
-    color: active ? (sub ? selText : "#fff") : t.muted,
-  });
-  const segWrap = (maxWidth) => ({
-    display: "flex", gap: 2, width: "100%", maxWidth, background: t.surface,
-    border: `1px solid ${t.border}`, borderRadius: 11, padding: 3,
-  });
-  const chip = (active) => ({
-    display: "inline-flex", alignItems: "center", gap: 6, minHeight: 44, padding: "0 12px",
-    borderRadius: 22, cursor: "pointer", fontFamily: "inherit", fontSize: 13.5, fontWeight: active ? 800 : 700,
-    whiteSpace: "nowrap", flex: "none", border: `1.5px solid ${active ? t.accent : t.border}`,
-    background: active ? tint : t.surface, color: active ? selText : t.text,
-  });
-  const countBadge = (n, active) => (
-    <span style={{
-      minWidth: 20, padding: "1px 6px", borderRadius: 10, textAlign: "center",
-      fontSize: 11.5, fontWeight: 800, lineHeight: 1.45,
-      background: active ? t.accent : t.chip,
-      color: active ? "#fff" : n ? t.text : t.faint,
-    }}>{n || 0}</span>
-  );
-  const stepWeek = (dir) => setAnchorISO(toISODate(addDays(ws, dir * 7)));
-  const stepMonth = (dir) => setAnchorISO(toISODate(new Date(mY, mM + dir, 1)));
-  const periodText = mode === "week" ? "in dieser Woche" : "in diesem Monat";
+  const step = (dir) => setAnchorISO(mode === "week" ? toISODate(addDays(ws, dir * 7)) : toISODate(new Date(mY, mM + dir, 1)));
+  const periodTitle = mode === "week" ? `KW ${isoWeek(wsISO)} · ${dm(wsISO)}–${dm(weISO)}` : `${MONTHS[mM]} ${mY}`;
+  const minutes = base.filter(byCat).reduce((s, o) => s + occMinutes(o), 0);
 
   return (
     <div>
-      {/* 1) Ansicht: Woche | Monat | Liste – volle Breite am Handy */}
-      <div style={{ ...segWrap(440), marginBottom: 10 }}>
-        <button onClick={() => setMode("week")} aria-pressed={mode === "week"} style={seg(mode === "week")}>Woche</button>
-        <button onClick={() => setMode("month")} aria-pressed={mode === "month"} style={seg(mode === "month")}>Monat</button>
-        <button onClick={() => setMode("list")} aria-pressed={mode === "list"} style={seg(mode === "list")}>Liste</button>
-      </div>
+      <Segmented t={t} value={mode} onChange={setMode} options={[
+        { id: "list", label: "Liste" }, { id: "week", label: "Woche" }, { id: "month", label: "Monat" },
+      ]} style={{ marginBottom: 12, maxWidth: 460 }} />
 
-      {/* 2) Zeitraum: ‹ Heute › + Titel (wie in Tag/Woche/Monat) bzw. Kommend/Vergangen in der Liste */}
-      {mode !== "list" ? (
-        <DateNav t={t} style={{ marginBottom: 10 }}
-          title={mode === "week" ? fmtWeekTitle(wsISO) : `${MONTHS[mM]} ${mY}`}
-          onPrev={() => (mode === "week" ? stepWeek(-1) : stepMonth(-1))}
-          onNext={() => (mode === "week" ? stepWeek(1) : stepMonth(1))}
-          onToday={() => setAnchorISO(today)}
-          prevLabel={mode === "week" ? "Vorige Woche" : "Voriger Monat"}
-          nextLabel={mode === "week" ? "Nächste Woche" : "Nächster Monat"} />
+      {mode === "list" ? (
+        <Segmented t={t} small value={past ? "past" : "next"} onChange={(v) => setPast(v === "past")} options={[
+          { id: "next", label: "Kommend" }, { id: "past", label: "Vergangen" },
+        ]} style={{ marginBottom: 12, maxWidth: 300 }} />
       ) : (
-        <div style={{ ...segWrap(300), marginBottom: 10 }}>
-          <button onClick={() => setPast(false)} aria-pressed={!past} style={seg(!past, true)}>Kommend</button>
-          <button onClick={() => setPast(true)} aria-pressed={past} style={seg(past, true)}>Vergangen</button>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
+          <NavGroup t={t} onPrev={() => step(-1)} onNext={() => step(1)} onToday={() => setAnchorISO(today)}
+            prevLabel={mode === "week" ? "Vorige Woche" : "Voriger Monat"} nextLabel={mode === "week" ? "Nächste Woche" : "Nächster Monat"} />
+          <span style={{ minWidth: 0, flex: 1 }}>
+            <span style={{ display: "block", fontWeight: 700, fontSize: 16, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{periodTitle}</span>
+            <span style={{ fontSize: 13, color: t.muted }}>{shownCount} {shownCount === 1 ? "Termin" : "Termine"}{minutes ? ` · ${fmtDuration(minutes)}` : ""}</span>
+          </span>
         </div>
       )}
 
-      {/* 3) Kategorien – eine waagrecht scrollbare Zeile statt zwei umbrechender
-          (Anzahl bezieht sich auf die aktuelle Ansicht) */}
-      <div className="tab-scroll" style={{ overflowX: "auto", margin: "0 -12px 12px", padding: "0 12px" }}>
-        <div style={{ display: "inline-flex", gap: 6 }}>
-          <button onClick={() => setCat("all")} aria-pressed={cat === "all"} style={chip(cat === "all")}>Alle {countBadge(base.length, cat === "all")}</button>
-          {WORK_CATEGORIES.map((c) => (
-            <button key={c.id} onClick={() => setCat(c.id)} aria-pressed={cat === c.id} style={chip(cat === c.id)}>
-              <span aria-hidden style={{ fontWeight: 400 }}>{c.icon}</span>{c.label} {countBadge(counts[c.id], cat === c.id)}
-            </button>
-          ))}
-        </div>
+      <div className="hscroll" style={{ margin: "0 -16px 12px", padding: "2px 16px 6px", display: "flex", gap: 8 }}>
+        <Pill t={t} active={cat === "all"} onClick={() => setCat("all")}>Alle <span style={{ color: t.muted, fontWeight: 700 }}>{base.length}</span></Pill>
+        {WORK_CATEGORIES.map((c) => (
+          <Pill key={c.id} t={t} active={cat === c.id} onClick={() => setCat(c.id)}>
+            <span aria-hidden>{c.icon}</span>{c.label} <span style={{ color: counts[c.id] ? t.muted : t.faint, fontWeight: 700 }}>{counts[c.id] || 0}</span>
+          </Pill>
+        ))}
       </div>
 
-      {/* Leerzustand für Woche/Monat (die Tage/das Raster bleiben darunter sichtbar) */}
       {mode !== "list" && shownCount === 0 && (
-        <div style={{
-          display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 12,
-          background: t.surface, border: `1px dashed ${t.border}`, borderRadius: 12, padding: "8px 8px 8px 14px",
-          fontSize: 13.5, color: t.muted,
-        }}>
+        <div className="card" style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 12, borderRadius: 18, padding: "8px 8px 8px 14px", fontSize: 14.5, color: t.muted }}>
           <span style={{ flex: "1 1 180px", minWidth: 0, padding: "6px 0" }}>
-            {catInfo ? `Keine ${catInfo.label}-Termine ${periodText}.` : `Keine Arbeitstermine ${periodText}.`}
+            {catInfo ? `Keine ${catInfo.label}-Termine ${mode === "week" ? "in dieser Woche" : "in diesem Monat"}.` : `Keine Arbeitstermine ${mode === "week" ? "in dieser Woche" : "in diesem Monat"}.`}
           </span>
-          {nextOcc && (
-            <Btn t={t} kind="soft" onClick={() => setAnchorISO(nextOcc.date)} style={{ flex: "none", color: t.accentText }}>
-              Nächster: {nextOcc.date.slice(8, 10)}.{nextOcc.date.slice(5, 7)}.{nextOcc.date.slice(0, 4) !== today.slice(0, 4) ? nextOcc.date.slice(0, 4) : ""} ›
-            </Btn>
-          )}
+          {nextOcc && <Pill t={t} onClick={() => setAnchorISO(nextOcc.date)} style={{ color: t.accentText }}>Nächster: {dm(nextOcc.date)} ›</Pill>}
         </div>
       )}
 
-      {mode === "week" && <WeekView t={t} ctx={ctx} dateISO={wsISO} occ={rangeOcc.filter(byCat)} onSelect={onSelect} onPickDay={onPickDay || (() => {})} />}
-      {mode === "month" && <MonthView t={t} ctx={ctx} dateISO={msISO} occ={rangeOcc.filter(byCat)} onSelect={onSelect} onPickDay={onPickDay || (() => {})} />}
+      {mode === "week" && <TimeGrid t={t} ctx={ctx} days={Array.from({ length: 7 }, (_, i) => toISODate(addDays(ws, i)))} occ={rangeOcc.filter(byCat)}
+        onSelect={onSelect} onPickDay={onPickDay} onCreateAt={onCreateAt} wide={wide} bottomPad={bottomPad} />}
+      {mode === "month" && <MonthView t={t} ctx={ctx} dateISO={anchorISO.slice(0, 7) === msISO.slice(0, 7) ? anchorISO : msISO} occ={rangeOcc.filter(byCat)} wide={wide}
+        onSelect={onSelect} onPickDay={onPickDay} onSelectDay={setAnchorISO} />}
       {mode === "list" && <WorkList t={t} ctx={ctx} items={listOcc.filter(byCat)} past={past} today={today} catLabel={catInfo && catInfo.label} onSelect={onSelect} />}
-
-      {onImport && (
-        <div style={{ display: "flex", justifyContent: "center", marginTop: 16 }}>
-          <Btn t={t} kind="soft" onClick={onImport}>📥 Dienstplan importieren (ICS)</Btn>
-        </div>
-      )}
     </div>
   );
 }
 
 function WorkList({ t, ctx, items, past, today, catLabel, onSelect }) {
-  // Nach Monat gruppieren (Reihenfolge bleibt erhalten)
+  // Nach Kalenderwoche gruppieren, je Woche Anzahl und Dienstzeit
   const groups = [];
   for (const o of items) {
-    const key = o.date.slice(0, 7);
+    const key = toISODate(startOfWeek(parseISODate(o.date)));
     let g = groups[groups.length - 1];
-    if (!g || g.key !== key) { g = { key, items: [] }; groups.push(g); }
-    g.items.push(o);
+    if (!g || g.key !== key) { g = { key, items: [], min: 0 }; groups.push(g); }
+    g.items.push(o); g.min += occMinutes(o);
   }
   if (groups.length === 0) {
     const what = catLabel ? `${catLabel}-Termine` : "Arbeitstermine";
-    return <Empty t={t} text={past ? `Keine vergangenen ${what} im letzten Jahr.` : `Keine kommenden ${what} in den nächsten 12 Monaten.`} />;
+    return <Empty t={t} icon="💼" text={past ? `Keine vergangenen ${what} im letzten Jahr.` : `Keine kommenden ${what} in den nächsten 12 Monaten.`} />;
   }
+  const thisWeek = toISODate(startOfWeek(parseISODate(today)));
   return groups.map((g) => {
-    const [y, m] = g.key.split("-").map(Number);
+    const we = toISODate(addDays(parseISODate(g.key), 6));
+    const label = g.key === thisWeek ? "Diese Woche" : g.key === toISODate(addDays(parseISODate(thisWeek), 7)) ? "Nächste Woche" : `KW ${isoWeek(g.key)}`;
+    const ys = g.key.slice(0, 4) !== today.slice(0, 4) ? ` ${g.key.slice(0, 4)}` : "";
     return (
-      <div key={g.key} style={{ marginBottom: 18 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-          <h3 style={{ margin: 0, fontSize: 15, fontWeight: 800, color: t.text }}>{MONTHS[m - 1]} {y}</h3>
-          <span style={{ fontSize: 12, fontWeight: 700, color: t.muted }}>({g.items.length})</span>
+      <div key={g.key} style={{ marginBottom: 6 }}>
+        <div style={{ display: "flex", alignItems: "baseline", gap: 8, margin: "16px 4px 8px" }}>
+          <h3 style={{ margin: 0, fontSize: 18, fontWeight: 750, color: t.text, whiteSpace: "nowrap", flex: "none" }}>{label}</h3>
+          <span style={{ fontSize: 13.5, color: t.muted, fontWeight: 550, minWidth: 0, flex: 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{label.startsWith("KW") ? "" : `KW ${isoWeek(g.key)} · `}{dm(g.key)}–{dm(we)}{ys}</span>
+          <span style={{ marginLeft: "auto", fontSize: 13.5, color: t.muted, fontWeight: 650, whiteSpace: "nowrap" }}>{g.items.length}{g.min ? ` · ${fmtDuration(g.min)}` : ""}</span>
         </div>
-        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          {g.items.map((ev) => (
-            <div key={ev.id + "_" + ev._occStart} style={{ position: "relative" }}>
-              {ev.date === today && (
-                <span style={{ position: "absolute", top: -6, right: 8, zIndex: 1, background: t.accent, color: "#fff",
-                  fontSize: 10, fontWeight: 800, borderRadius: 6, padding: "1px 6px" }}>HEUTE</span>
-              )}
-              <EventChip t={t} ev={ev} ctx={ctx} onClick={() => onSelect(ev)} showDate />
-            </div>
-          ))}
-        </div>
+        {g.items.map((ev) => {
+          const d = parseISODate(ev.date);
+          return (
+            <EventRow key={ev.id + "_" + ev._occStart} t={t} ev={ev} ctx={ctx} onClick={() => onSelect(ev)}
+              dateLabel={ev.date === today ? "Heute" : `${WEEKDAYS[wdIdx(d)]} ${d.getDate()}.${d.getMonth() + 1}.`}
+              meta={[ev.location, occDurLabel(ev)].filter(Boolean).join(" · ") || undefined} />
+          );
+        })}
       </div>
     );
   });

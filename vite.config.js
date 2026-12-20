@@ -22,7 +22,7 @@ export default defineConfig({
         name: "Kalender – Familie & Business",
         short_name: "Kalender",
         description: "Gemeinsamer Familien- und Business-Kalender mit Terminen und Aufgaben",
-        theme_color: "#16233F",
+        theme_color: "#060B18",
         background_color: "#000000",
         display: "standalone",
         orientation: "any",

@@ -4,46 +4,42 @@ Gemeinsamer **Familien- und Business-Kalender** mit Terminen und Aufgaben und
 **Echtzeit-Synchronisation** über Supabase. Dieselben Daten auf iPhone, iPad und
 Laptops – live. Läuft als installierbare Web-App (PWA) auf iOS, Android und im Browser.
 
-## ✨ Funktionen
+## ✨ Funktionen (v2.0 – „Glass"-Design, für iPhone optimiert)
 
-- **Tabs:** Start (Dashboard) · Tag · Woche · Monat · Aufgaben · Einkauf ·
-  Nice to know · Gossip.
-- **Benutzer** Patrick (Administrator) & Nadja (Benutzer) – Namen, Farben und
-  Rollen frei änderbar; oben wird der aktive Benutzer (Ersteller) gewählt.
-- **Kalender-Ansichten** (jeweils mit **Kalenderwoche „KW xx"**):
-  - **Tag** mit Stundenraster, **Woche** als gut lesbare Tagesliste,
-    **Monat** als Balken-Übersicht (einheitliche Farbe) mit **Termin-Icon** je
-    Balken, KW-Spalte und durchgehenden Balken für mehrtägige Termine.
-- **Termine** mit Titel, Beginn-/Ende-**Datum** (mehrtägige Termine möglich) und
-  **Uhrzeiten** oder **Ganztägig**-Schalter; Ersteller und Bereich. **Priorität**
-  und **Terminart** sind optional. Optional außerdem Beschreibung, Ort, Adresse,
-  Notizen, Link, Anhänge, Erinnerung, Teilnehmer, Sperre, Wiederholung.
-- **Schnellanlage**: Kacheln (alphabetisch) setzen Titel **und Icon** des Termins;
-  das Icon erscheint anschließend am Termin im Kalender.
-- **Bereiche/Firmen** (Firma A/B/C, Privat) mit frei wählbaren Farben; Standard
-  neuer Termine: **Privat**.
-- **Aufgaben-Modul** (Titel, Verantwortlich, Fällig am, Priorität).
-- **🛒 Einkaufsliste:** mehrere **benennbare Listen** (z. B. je Geschäft) zum
-  Umschalten; häufige Artikel als Schnell-Buttons (mit fester Rubrik möglich),
-  **wählbare/automatische Kategorien**, abhaken/bearbeiten, „Alle abhaken /
-  Erledigte entfernen / Liste leeren", Farbpunkt „wer hat hinzugefügt".
-- **💡 Nice to know:** einfache Notizen (Überschrift + Notiz) mit optionaler
-  **Rubrik**; nach Rubrik **filterbar** und sortierbar (Neueste / A–Z / Rubrik).
-- **🍵 Gossip:** Überschrift + Notiz + **Level** (Steigerung) + optionale **Area**
-  sowie **Kommentare** je Eintrag; nach Level/Area **filterbar** und sortierbar.
-- **Ersteller sichtbar:** In allen Bereichen zeigt ein **farbiger Punkt** (Patrick/
-  Nadja), wer den Eintrag erstellt hat – auch bei Gossip-Kommentaren.
-- **Benachrichtigungen:** Termin-Erinnerungen sowie eine Hinweis-Meldung, wenn
-  per Live-Sync ein **neuer Eintrag von der anderen Person** ankommt (Termin,
-  Aufgabe, Gossip) – zu aktivieren über „🔔 Benachrichtigungen aktivieren" im
-  Menü. Hinweis: erscheint, solange die App/PWA geöffnet bzw. im Hintergrund
-  aktiv ist (keine Push bei vollständig geschlossener App).
-- **Weiteres:** Sperren (🔒), wiederkehrende Termine, Anhänge & Links,
-  Standortnavigation (Google/Apple Maps), Konflikterkennung, Filter &
-  Volltextsuche, ICS-Export (Outlook/Google/Apple).
-- **Dark Mode** (Standard) + Light Mode; Hauptfarbe Dunkelblau. Kompakte,
-  platzsparende Darstellung; „Neuer Termin"-Button unten mittig.
-- **Auswahllisten** sind alphabetisch sortiert; eine Leer-Option steht immer oben.
+- **4 Bereiche:** **Heute** · **Kalender** · **Arbeit** · **Listen**. Auf dem iPhone
+  als schwebende Tab-Leiste unten (mit „+"-Knopf für neue Termine), auf dem iPad
+  oben. Die Leiste blendet sich aus, solange die Tastatur offen ist.
+- **Heute:** „Als Nächstes / Läuft gerade" mit Countdown, Route und Erinnerung,
+  fällige Aufgaben zum direkten Abhaken, Heute · Morgen · Später diese Woche und
+  „Neu von anderen" (was die andere Person zuletzt eingetragen hat).
+- **Kalender:** Tag · 3 Tage · Woche · Monat (je mit **KW**), Wischen zum
+  Blättern, Antippen einer freien Stelle legt dort einen Termin an, Jetzt-Linie,
+  mitwandernde Titel bei langen Terminen. **Monat am iPhone:** Tage mit
+  Farbpunkten + Terminliste des gewählten Tages.
+- **Farben nach Kategorie:** Eurowings/Flug/Simulator · AAA · Meeting · Privat
+  (Legende unter dem Kalender).
+- **Arbeit:** Liste nach Kalenderwoche mit Anzahl und **Stunden-Summe**, Filter
+  je Kategorie, Kommend/Vergangen, wahlweise Woche/Monat; Dienstplan-Import (ICS).
+- **Termin in einem Satz:** „Zahnarzt Di 9:30" oder „Elternabend 14.1. 19 Uhr"
+  wird erkannt und mit einem Tipp übernommen. Dazu Vorlagen, Wiederholung,
+  Erinnerung, Teilnehmer, Ort/Adresse mit Karten-Links, Anhänge, Sperre,
+  Konfliktwarnung.
+- **🛒 Einkaufsliste neu:** Tippen mit Vorschlägen; Menge und Einheit direkt
+  mitschreiben („2 Milch", „500 g Faschiertes"); mehrere Artikel auf einmal
+  („Milch, Brot und 3 Paradeiser"); **automatische Rubrik** (inkl.
+  österreichischer Begriffe), die sich Korrekturen merkt; doppelte Artikel
+  erhöhen die Menge; Wischen → erledigt / ← löschen (mit Rückgängig); eigener
+  **Laufweg** je Geschäft; „Bildschirm bleibt an" beim Einkaufen.
+- **Aufgaben:** schnelle Eingabe oben, gruppiert nach Überfällig · Heute ·
+  Morgen · Diese Woche · Später · Ohne Datum; Wischen zum Erledigen/Löschen.
+- **💡 Notizen** (Nice to know) und **🍵 Gossip** mit Rubriken/Level, Filtern
+  und Kommentaren.
+- **Pro Gerät:** „Ich bin …" (Patrick/Nadja) und Darstellung
+  (Automatisch/Hell/Dunkel) gelten nur für das jeweilige Gerät.
+- **Benachrichtigungen:** Termin-Erinnerungen und Hinweis bei neuen Einträgen
+  der anderen Person (solange die App geöffnet bzw. im Hintergrund aktiv ist).
+- **Weiteres:** Volltextsuche über alles, Filter, ICS-Export, Backup als JSON,
+  Verwaltung von Benutzern, Bereichen und Terminarten.
 
 > Alle Listen (Termine, Aufgaben, Einkauf, Nice to know, Gossip) liegen pro Konto
 > in der Cloud und **synchronisieren live über alle Geräte** (gleicher Account).

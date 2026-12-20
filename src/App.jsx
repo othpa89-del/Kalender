@@ -1,16 +1,21 @@
 // ===========================================================================
 //  App.jsx – Familien- & Business-Kalender
 //  Daten liegen pro Konto in window.storage (Supabase, Echtzeit-Sync).
+//  Oberfläche: vier Tabs (Heute · Kalender · Arbeit · Listen) im Glass-Look,
+//  am iPhone mit schwebender Tab-Leiste unten, am iPad oben.
 // ===========================================================================
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import {
   DEFAULT_USERS, DEFAULT_AREAS, DEFAULT_EVENT_TYPES, QUICK_TEMPLATES, DEFAULT_SHOP_FAVS, DEFAULT_SHOP_STORES, REMINDER_OPTIONS,
-  PRIORITIES, theme, uid,
-  todayISO, toISODate, parseISODate, addDays, addMonths, startOfWeek, monthGrid, isoWeek,
-  fmtDateLong, fmtDateShort, fmtWeekTitle, MONTHS, occurrencesInRange, buildICS, downloadFile, timeToMin,
+  PRIORITIES, theme, uid, local, WEEKDAYS, WEEKDAYS_LONG,
+  todayISO, toISODate, parseISODate, addDays, startOfWeek, monthGrid, isoWeek,
+  MONTHS, occurrencesInRange, buildICS, downloadFile, timeToMin, minToTime,
 } from "./cal/data.js";
-import { Toast, Btn, Dot, DateNav, useScrollLock, Icon, AppLogo } from "./cal/components.jsx";
-import { DayView, WeekView, MonthView, Dashboard, WorkView } from "./cal/views.jsx";
+import {
+  Toast, Btn, useScrollLock, Icon, AppLogo, CircleBtn, accentFill, LargeTitle, Segmented, NavGroup, Modal,
+  Group, Row, SelectRow, UserAvatar, Pill, SwipeArea, GroupLabel,
+} from "./cal/components.jsx";
+import { TimeGrid, MonthView, TodayView, WorkView } from "./cal/views.jsx";
 import { EventEditor } from "./cal/EventEditor.jsx";
 import { Admin } from "./cal/Admin.jsx";
 import { Tasks } from "./cal/Tasks.jsx";
@@ -23,10 +28,11 @@ import { RosterImport } from "./cal/RosterImport.jsx";
 // Konfiguration als einzelne Blobs (selten/parallel kaum bearbeitet):
 const K_USERS = "cal_users", K_AREAS = "cal_areas", K_TYPES = "cal_types",
   K_SETTINGS = "cal_settings";
-// Termine & Aufgaben als EINZELNE Zeilen je Element (Präfix) -> robuste
+// Termine, Aufgaben … als EINZELNE Zeilen je Element (Präfix) -> robuste
 // Mehrgeräte-Sync: gleichzeitige Änderungen an verschiedenen Einträgen
 // überschreiben sich NICHT gegenseitig (kein Last-Write-Wins auf der Gesamtliste).
-const P_EVENT = "cal_event:", P_TASK = "cal_task:", P_SHOP = "cal_shop:", P_NOTE = "cal_note:", P_GOSSIP = "cal_gossip:", P_SHOPFAV = "cal_shopfav:", P_SHOPSTORE = "cal_shopstore:";
+const P_EVENT = "cal_event:", P_TASK = "cal_task:", P_SHOP = "cal_shop:", P_NOTE = "cal_note:", P_GOSSIP = "cal_gossip:",
+  P_SHOPFAV = "cal_shopfav:", P_SHOPSTORE = "cal_shopstore:", P_SHOPWORD = "cal_shopword:";
 // Legacy-Blobs (frühere Versionen) – werden einmalig migriert:
 const K_EVENTS_LEGACY = "cal_events", K_TASKS_LEGACY = "cal_tasks";
 
@@ -34,20 +40,16 @@ async function loadJSON(key, fallback) {
   try { const r = await window.storage.get(key, true); return r && r.value ? JSON.parse(r.value) : fallback; }
   catch { return fallback; }
 }
-// Meldet Schreibfehler an die App (wird unten gesetzt). Ohne das wuerde ein
-// fehlgeschlagener Cloud-Schreibvorgang stumm verschluckt und die App faelschlich
-// "gespeichert" melden.
+// Meldet Schreibfehler an die App (wird unten gesetzt). Ohne das würde ein
+// fehlgeschlagener Cloud-Schreibvorgang stumm verschluckt.
 let writeErrorHandler = null;
 async function saveJSON(key, val) {
   try { await window.storage.set(key, JSON.stringify(val), true); }
   catch (e) { if (writeErrorHandler) writeErrorHandler(e); }
 }
 
-// Sammlung (Termine/Aufgaben) aus den Einzelzeilen laden.
-// Bei einem Fehler (Netz/Server) wird NULL geliefert – das unterscheidet
-// „konnte nicht laden" von „ist wirklich leer". Sonst würde eine kurze Störung
-// die Ansicht leeren, Standarddaten neu aussäen und beim nächsten Sync für
-// jeden vorhandenen Eintrag eine „neu"-Benachrichtigung auslösen.
+// Sammlung aus den Einzelzeilen laden. Bei einem Fehler (Netz/Server) wird
+// NULL geliefert – das unterscheidet „konnte nicht laden" von „ist leer".
 async function loadCollection(prefix) {
   try {
     const r = await window.storage.getAll(prefix);
@@ -81,6 +83,31 @@ function blankEvent(ctx) {
   };
 }
 
+function useMedia(query) {
+  const get = () => (typeof window !== "undefined" && window.matchMedia ? window.matchMedia(query).matches : false);
+  const [m, setM] = useState(get);
+  useEffect(() => {
+    if (!window.matchMedia) return;
+    const mq = window.matchMedia(query);
+    const h = () => setM(mq.matches);
+    h();
+    if (mq.addEventListener) mq.addEventListener("change", h); else mq.addListener(h);
+    return () => { if (mq.removeEventListener) mq.removeEventListener("change", h); else mq.removeListener(h); };
+  }, [query]);
+  return m;
+}
+
+const TABS = [
+  { id: "heute", label: "Heute", icon: "sun" },
+  { id: "kalender", label: "Kalender", icon: "calendar" },
+  { id: "arbeit", label: "Arbeit", icon: "briefcase" },
+  { id: "listen", label: "Listen", icon: "list" },
+];
+const CAL_MODES = [
+  { id: "day", label: "Tag" }, { id: "3day", label: "3 Tage" }, { id: "week", label: "Woche" }, { id: "month", label: "Monat" },
+];
+const dm = (iso) => `${Number(iso.slice(8, 10))}.${Number(iso.slice(5, 7))}.`;
+
 export default function App({ onSignOut }) {
   const [users, setUsers] = useState(DEFAULT_USERS);
   const [areas, setAreas] = useState(DEFAULT_AREAS);
@@ -92,15 +119,23 @@ export default function App({ onSignOut }) {
   const [gossip, setGossip] = useState([]);
   const [shopFav, setShopFav] = useState([]);
   const [shopStore, setShopStore] = useState([]);
-  const [settings, setSettings] = useState({ themeMode: "light", activeUserId: "u_patrick" });
+  const [shopWord, setShopWord] = useState([]);
+  const [settings, setSettings] = useState({ activeUserId: "u_patrick" });
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState(false);
 
-  const [view, setView] = useState("dashboard"); // dashboard|day|week|month|tasks|shopping|notes|gossip|work
+  // ---- gerätebezogen (nicht synchronisiert) ----
+  const [themePref, setThemePrefRaw] = useState(() => local.get("theme") || "auto"); // auto | light | dark
+  const sysDark = useMedia("(prefers-color-scheme: dark)");
+  const wide = useMedia("(min-width: 768px) and (min-height: 600px)");
+  const [localUser, setLocalUser] = useState(() => local.get("user"));
+  const [tab, setTab] = useState("heute");
+  const [calModeRaw, setCalModeRaw] = useState(() => local.get("calMode"));
+  const calMode = calModeRaw || (wide ? "week" : "3day");
+  const [listMode, setListModeRaw] = useState(() => local.get("listMode") || "shopping");
+  const [workMode, setWorkModeRaw] = useState(() => local.get("workMode") || (wide ? "week" : "list"));
   const [cursor, setCursor] = useState(todayISO());
 
-  const [search, setSearch] = useState("");
-  const [showFilters, setShowFilters] = useState(false);
   const [fUser, setFUser] = useState("all");
   const [fArea, setFArea] = useState("all");
   const [fPrio, setFPrio] = useState("all");
@@ -108,16 +143,17 @@ export default function App({ onSignOut }) {
   const [fPart, setFPart] = useState("all"); // Teilnehmer: all | userId | "both"
 
   const [editor, setEditor] = useState(null); // {draft, isNew}
+  const [sheet, setSheet] = useState(null);   // search | settings | filter | who
   const [adminOpen, setAdminOpen] = useState(false);
-  const [rosterOpen, setRosterOpen] = useState(false); // Dienstplan-Import (ICS)
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [highlightId, setHighlightId] = useState(null); // Suchtreffer hervorheben
+  const [rosterOpen, setRosterOpen] = useState(false);
+  const [highlightId, setHighlightId] = useState(null);
   const [confirmDel, setConfirmDel] = useState(null);
   const [toast, setToast] = useState(null);
   const toastTimer = useRef(null);
-  const [undo, setUndo] = useState(null); // { msg } – „Rückgängig" nach Löschen
+  const [undo, setUndo] = useState(null);
   const undoTimer = useRef(null);
-  const undoFnRef = useRef(null);         // Wiederherstellung (außerhalb des Renders aufgerufen)
+  const undoFnRef = useRef(null);
+  const [kbd, setKbd] = useState(false);       // Bildschirmtastatur offen -> Tab-Leiste weg
   // letzter persistierter Stand (für Diff-Persistenz pro Element)
   const eventsRef = useRef([]);
   const tasksRef = useRef([]);
@@ -126,24 +162,34 @@ export default function App({ onSignOut }) {
   const gossipRef = useRef([]);
   const shopFavRef = useRef([]);
   const shopStoreRef = useRef([]);
-  // Für In-App-Benachrichtigungen bei neuen Einträgen (per Live-Sync)
-  const notifyReadyRef = useRef(false);     // erst nach dem ersten Laden benachrichtigen
-  const activeUserIdRef = useRef(null);     // aktueller Benutzer (frisch, nicht aus Closure)
+  const shopWordRef = useRef([]);
+  const notifyReadyRef = useRef(false);
+  const activeUserIdRef = useRef(null);
   const usersRef = useRef([]);
-  const fileInputRef = useRef(null);        // versteckter Datei-Input für Backup-Import
+  const fileInputRef = useRef(null);
 
-  const t = theme(settings.themeMode);
-  activeUserIdRef.current = settings.activeUserId;
+  const mode = themePref === "auto" ? (sysDark ? "dark" : "light") : themePref;
+  const t = theme(mode);
+  // Wer bin ich? Pro Gerät gespeichert – sonst schaltet ein Wechsel auf einem
+  // Gerät alle anderen mit um (früher in den synchronisierten Einstellungen).
+  const activeUserId = (localUser && users.some((u) => u.id === localUser)) ? localUser
+    : (settings.activeUserId && users.some((u) => u.id === settings.activeUserId)) ? settings.activeUserId
+      : users[0]?.id;
+  activeUserIdRef.current = activeUserId;
   usersRef.current = users;
 
-  // Body-Hintergrund an das Theme koppeln: .app-root deckt wegen zoom: 0.9 nur
-  // ~90% der Hoehe ab – sonst steht im Hellmodus unten ein dunkler Balken und
-  // beim iOS-Gummiband-Scrollen blitzt die falsche Farbe auf.
+  const setThemePref = (v) => { local.set("theme", v); setThemePrefRaw(v); };
+  const setCalMode = (v) => { local.set("calMode", v); setCalModeRaw(v); };
+  const setListMode = (v) => { local.set("listMode", v); setListModeRaw(v); };
+  const setWorkMode = (v) => { local.set("workMode", v); setWorkModeRaw(v); };
+  const chooseUser = (id) => { local.set("user", id); setLocalUser(id); };
+
   useEffect(() => {
     document.body.style.background = t.bg;
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", t.navy);
-  }, [t.bg, t.navy]);
+    if (meta) meta.setAttribute("content", t.bg);
+    document.documentElement.style.colorScheme = mode;
+  }, [t.bg, mode]);
 
   const flash = useCallback((msg, kind = "info") => {
     setToast({ msg, kind });
@@ -151,15 +197,13 @@ export default function App({ onSignOut }) {
     toastTimer.current = setTimeout(() => setToast(null), 3200);
   }, []);
 
-  // „Rückgängig"-Hinweis (5 Sek.) nach dem Löschen anzeigen.
   const showUndo = useCallback((msg, fn) => {
     undoFnRef.current = fn;
     setUndo({ msg });
     clearTimeout(undoTimer.current);
     undoTimer.current = setTimeout(() => { undoFnRef.current = null; setUndo(null); }, 5000);
   }, []);
-  // Wichtig: die Wiederherstellung NICHT im State-Updater aufrufen – React ruft
-  // Updater in StrictMode doppelt auf, was den Schreibvorgang verdoppeln würde.
+  // Wiederherstellung NICHT im State-Updater aufrufen (StrictMode ruft doppelt).
   const doUndo = useCallback(() => {
     clearTimeout(undoTimer.current);
     const fn = undoFnRef.current;
@@ -168,23 +212,18 @@ export default function App({ onSignOut }) {
     if (fn) fn();
   }, []);
 
-  // Schreibfehler sichtbar machen: sonst meldet die App "gespeichert", obwohl
-  // nichts in der Cloud gelandet ist.
   const writeErrTimer = useRef(null);
   useEffect(() => {
     writeErrorHandler = () => {
       clearTimeout(writeErrTimer.current);
       writeErrTimer.current = setTimeout(() => {
-        flash("Nicht gespeichert – keine Verbindung. Bitte 🔄 neu laden.", "error");
+        flash("Nicht gespeichert – keine Verbindung. Bitte neu laden.", "error");
       }, 200);
     };
     return () => { writeErrorHandler = null; };
   }, [flash]);
 
-  // ---------- Benachrichtigung bei neuen Einträgen (In-App, App offen) ----------
-  // Zeigt eine System-Benachrichtigung, wenn per Live-Sync ein neuer Eintrag
-  // ankommt – aber nur für Einträge von ANDEREN (nicht den eigenen, eben
-  // angelegten) und nur wenn der Nutzer Benachrichtigungen aktiviert hat.
+  // ---------- Benachrichtigung bei neuen Einträgen anderer (App offen) ----------
   const notifyNew = useCallback((oldArr, newArr, label, getCreator) => {
     if (!notifyReadyRef.current) return;
     if (!("Notification" in window) || Notification.permission !== "granted") return;
@@ -222,15 +261,12 @@ export default function App({ onSignOut }) {
       const go = await loadCollection(P_GOSSIP);
       let fv = await loadCollection(P_SHOPFAV);
       let stores = await loadCollection(P_SHOPSTORE);
-      // Konnte etwas NICHT geladen werden (null), brechen wir ab: lieber den
-      // Ladehinweis stehen lassen als leere Listen zeigen und Standarddaten neu
-      // aussäen. Ein Tipp auf 🔄 lädt erneut.
-      if ([ev, tk, sh, nt, go, fv, stores].some((x) => x === null)) {
+      const words = await loadCollection(P_SHOPWORD);
+      if ([ev, tk, sh, nt, go, fv, stores, words].some((x) => x === null)) {
         if (!on) return;
         setLoadError(true);
         return;
       }
-      // Einmalige Migration aus früheren Einzel-Blobs in Einzelzeilen
       if (ev.length === 0) {
         const legacy = await loadJSON(K_EVENTS_LEGACY, []);
         if (Array.isArray(legacy) && legacy.length) {
@@ -248,8 +284,6 @@ export default function App({ onSignOut }) {
       if (!on) return;
       if (u && u.length) setUsers(u); else saveJSON(K_USERS, DEFAULT_USERS);
       if (a && a.length) setAreas(a); else saveJSON(K_AREAS, DEFAULT_AREAS);
-      // Terminarten laden. Fehlende Standardarten (z. B. "Arbeit") werden
-      // EINMALIG ergänzt; ein Flag verhindert, dass bewusst gelöschte zurückkehren.
       let stEff = st || {};
       if (ty && ty.length) {
         let typesNext = ty;
@@ -264,22 +298,18 @@ export default function App({ onSignOut }) {
       } else {
         setTypes(DEFAULT_EVENT_TYPES); saveJSON(K_TYPES, DEFAULT_EVENT_TYPES);
       }
-      // Häufige Einkaufs-Artikel: einmalig mit Standardwerten befüllen.
       if (!stEff.seededShopFavV1 && fv.length === 0) {
         fv = DEFAULT_SHOP_FAVS.map((text, i) => ({ id: `fav_${i}_${text}`, text }));
         for (const x of fv) saveJSON(P_SHOPFAV + x.id, x);
         stEff = { ...stEff, seededShopFavV1: true };
         saveJSON(K_SETTINGS, stEff);
       }
-      // Geschäfte: einmalig mit Standardwerten befüllen.
       if (!stEff.seededShopStoreV1 && stores.length === 0) {
         stores = DEFAULT_SHOP_STORES.map((name, i) => ({ id: `store_${i}_${name}`, name }));
         for (const x of stores) saveJSON(P_SHOPSTORE + x.id, x);
         stEff = { ...stEff, seededShopStoreV1: true };
         saveJSON(K_SETTINGS, stEff);
       }
-      // „Allgemein"-Liste einmalig ergänzen (auch für bestehende Nutzer) – sie ist
-      // die Standardliste beim Öffnen. Ganz nach vorne, damit sie zuerst steht.
       if (!stEff.addedAllgemeinListV1) {
         if (!stores.some((s) => (s.name || "").trim().toLowerCase() === "allgemein")) {
           const allg = { id: `store_allgemein`, name: "Allgemein" };
@@ -296,9 +326,12 @@ export default function App({ onSignOut }) {
       gossipRef.current = go; setGossip(go);
       shopFavRef.current = fv; setShopFav(fv);
       shopStoreRef.current = stores; setShopStore(stores);
+      shopWordRef.current = words; setShopWord(words);
       if (Object.keys(stEff).length) setSettings((s) => ({ ...s, ...stEff }));
       setLoaded(true);
-      notifyReadyRef.current = true; // ab jetzt bei neuen Einträgen benachrichtigen
+      notifyReadyRef.current = true;
+      // Erststart auf diesem Gerät: fragen, wer das Gerät benutzt.
+      if (!local.get("user")) setSheet("who");
     })();
     return () => { on = false; };
   }, []);
@@ -316,14 +349,11 @@ export default function App({ onSignOut }) {
       const go = await loadCollection(P_GOSSIP);
       const fv = await loadCollection(P_SHOPFAV);
       const stores = await loadCollection(P_SHOPSTORE);
-      // Bei einem Ladefehler (null) nichts übernehmen – sonst würden die Listen
-      // geleert und beim nächsten Sync alles als „neu" gemeldet.
-      if ([ev, tk, sh, nt, go, fv, stores].some((x) => x === null)) return;
+      const words = await loadCollection(P_SHOPWORD);
+      if ([ev, tk, sh, nt, go, fv, stores, words].some((x) => x === null)) return;
       if (u && u.length) setUsers(u);
       if (a && a.length) setAreas(a);
       if (ty && ty.length) setTypes(ty);
-      // Neue Einträge (von anderen) erkennen und benachrichtigen – VOR dem Ref-Update,
-      // damit der bisherige Stand noch zum Vergleich vorliegt.
       notifyNew(eventsRef.current, ev, { sg: "Termin", pl: "Termine", icon: "📅" }, (x) => x.creatorId);
       notifyNew(tasksRef.current, tk, { sg: "Aufgabe", pl: "Aufgaben", icon: "✅" }, (x) => x.addedBy);
       notifyNew(gossipRef.current, go, { sg: "Gossip", pl: "Gossip-Einträge", icon: "🍵" }, (x) => x.addedBy);
@@ -334,6 +364,7 @@ export default function App({ onSignOut }) {
       gossipRef.current = go; setGossip(go);
       shopFavRef.current = fv; setShopFav(fv);
       shopStoreRef.current = stores; setShopStore(stores);
+      shopWordRef.current = words; setShopWord(words);
       if (st) setSettings((s) => ({ ...s, ...st }));
     };
     window.addEventListener("ctc:remote", h);
@@ -341,7 +372,6 @@ export default function App({ onSignOut }) {
   }, []);
 
   // ---------- Persistenz-Wrapper ----------
-  // Termine & Aufgaben: pro Element eine eigene Zeile (Diff) -> kein Clobbering.
   const persist = {
     users: (next) => { setUsers(next); saveJSON(K_USERS, next); },
     areas: (next) => { setAreas(next); saveJSON(K_AREAS, next); },
@@ -353,12 +383,15 @@ export default function App({ onSignOut }) {
     gossip: (next) => { persistDiff(P_GOSSIP, gossipRef.current, next); gossipRef.current = next; setGossip(next); },
     shopFav: (next) => { persistDiff(P_SHOPFAV, shopFavRef.current, next); shopFavRef.current = next; setShopFav(next); },
     shopStore: (next) => { persistDiff(P_SHOPSTORE, shopStoreRef.current, next); shopStoreRef.current = next; setShopStore(next); },
+    shopWord: (next) => { persistDiff(P_SHOPWORD, shopWordRef.current, next); shopWordRef.current = next; setShopWord(next); },
     settings: (next) => { setSettings(next); saveJSON(K_SETTINGS, next); },
   };
+  // Einkauf: Funktions-Updater auf dem jeweils neuesten Stand (mehrere Artikel
+  // in einem Rutsch, ohne dass sich die Aufrufe gegenseitig überschreiben).
+  const shopItemsFn = (fn) => persist.shopping(fn(shoppingRef.current));
+  const shopWordsFn = (fn) => persist.shopWord(fn(shopWordRef.current));
 
   // ---------- Löschen mit „Rückgängig" ----------
-  // Entfernt ein Element und bietet 5 Sek. lang Wiederherstellung an. Nutzt die
-  // Refs (immer aktueller Stand), damit auch zwischenzeitliche Änderungen erhalten bleiben.
   const DEL_KINDS = {
     event:    [eventsRef, persist.events, "Termin"],
     task:     [tasksRef, persist.tasks, "Aufgabe"],
@@ -366,9 +399,6 @@ export default function App({ onSignOut }) {
     gossip:   [gossipRef, persist.gossip, "Gossip-Eintrag"],
     shopping: [shoppingRef, persist.shopping, "Artikel"],
   };
-  // Mehrere Elemente auf einmal loeschen und zurueckholen. Nutzt die Refs, damit
-  // in der Undo-Zeit neu angelegte (oder per Sync eingetroffene) Eintraege NICHT
-  // ueberschrieben werden.
   function deleteManyWithUndo(kind, itemsToRemove, msg) {
     const entry = DEL_KINDS[kind]; if (!entry || !itemsToRemove.length) return;
     const [ref, setter] = entry;
@@ -391,58 +421,56 @@ export default function App({ onSignOut }) {
   const typeById = useCallback((id) => types.find((x) => x.id === id), [types]);
   const areaById = useCallback((id) => areas.find((x) => x.id === id), [areas]);
   const userById = useCallback((id) => users.find((x) => x.id === id), [users]);
-  const activeUser = userById(settings.activeUserId) || users[0];
+  const activeUser = userById(activeUserId) || users[0];
   const isAdmin = activeUser?.role === "admin";
 
   function canEditEvent(ev) {
     if (!ev || ev.id == null) return true;
     if (!ev.locked) return true;
-    return isAdmin || ev.creatorId === settings.activeUserId;
+    return isAdmin || ev.creatorId === activeUserId;
   }
 
-  // ---------- ctx für Kindkomponenten ----------
   const ctx = {
-    users, areas, types, events,
-    activeUserId: settings.activeUserId,
+    users, areas, types, events, wide,
+    activeUserId,
     quickTemplates: QUICK_TEMPLATES,
     typeById, areaById, userById, flash, deleteWithUndo, deleteManyWithUndo, showUndo, highlightId,
     clearHighlight: () => setHighlightId(null),
-    setActiveUserId: (id) => persist.settings({ ...settings, activeUserId: id }),
+    setActiveUserId: chooseUser,
     setUsers: persist.users, setAreas: persist.areas, setTypes: persist.types,
   };
 
-  // ---------- Filter auf Basis-Termine ----------
-  const filteredEvents = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return events.filter((ev) => {
-      if (fUser !== "all" && ev.creatorId !== fUser) return false;
-      if (fArea !== "all" && ev.areaId !== fArea) return false;
-      if (fPrio !== "all" && ev.priority !== fPrio) return false;
-      if (fType !== "all" && ev.typeId !== fType) return false;
-      if (fPart === "both") {
-        if (!users.every((u) => (ev.participants || []).includes(u.id))) return false;
-      } else if (fPart !== "all" && !(ev.participants || []).includes(fPart)) return false;
-      if (q) {
-        const hay = `${ev.title} ${ev.description || ""} ${ev.location || ""} ${ev.address || ""}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-  }, [events, fUser, fArea, fPrio, fType, fPart, search, users]);
+  // ---------- Filter (nur Kalender-Tab) ----------
+  const activeFilterCount = [fUser, fArea, fPrio, fType, fPart].filter((x) => x !== "all").length;
+  const filteredEvents = useMemo(() => events.filter((ev) => {
+    if (fUser !== "all" && ev.creatorId !== fUser) return false;
+    if (fArea !== "all" && ev.areaId !== fArea) return false;
+    if (fPrio !== "all" && ev.priority !== fPrio) return false;
+    if (fType !== "all" && ev.typeId !== fType) return false;
+    if (fPart === "both") {
+      if (!users.every((u) => (ev.participants || []).includes(u.id))) return false;
+    } else if (fPart !== "all" && !(ev.participants || []).includes(fPart)) return false;
+    return true;
+  }), [events, fUser, fArea, fPrio, fType, fPart, users]);
+  function resetFilters() { setFUser("all"); setFArea("all"); setFPrio("all"); setFType("all"); setFPart("all"); }
 
   // ---------- sichtbarer Zeitraum ----------
+  const calDays = useMemo(() => {
+    const c = parseISODate(cursor);
+    if (calMode === "day") return [cursor];
+    if (calMode === "3day") return [0, 1, 2].map((i) => toISODate(addDays(c, i)));
+    if (calMode === "week") { const ws = startOfWeek(c); return Array.from({ length: 7 }, (_, i) => toISODate(addDays(ws, i))); }
+    return null;
+  }, [calMode, cursor]);
   const range = useMemo(() => {
     const c = parseISODate(cursor);
-    if (view === "day") return [cursor, cursor];
-    if (view === "week") { const ws = startOfWeek(c); return [toISODate(ws), toISODate(addDays(ws, 6))]; }
-    if (view === "month") { const g = monthGrid(c.getFullYear(), c.getMonth()); return [toISODate(g[0]), toISODate(g[g.length - 1])]; }
-    // dashboard
-    return [todayISO(), toISODate(addDays(parseISODate(todayISO()), 6))];
-  }, [view, cursor]);
-
+    if (calMode === "month") { const g = monthGrid(c.getFullYear(), c.getMonth()); return [toISODate(g[0]), toISODate(g[g.length - 1])]; }
+    if (calMode === "day") { const ws = startOfWeek(c); return [toISODate(ws), toISODate(addDays(ws, 6))]; } // Wochenleiste zeigt Punkte
+    return [calDays[0], calDays[calDays.length - 1]];
+  }, [calMode, cursor, calDays]);
   const occ = useMemo(() => occurrencesInRange(filteredEvents, range[0], range[1]), [filteredEvents, range]);
 
-  // ---------- Erinnerungen (Push, solange App geöffnet) ----------
+  // ---------- Erinnerungen (solange App geöffnet) ----------
   const notified = useRef(new Set());
   useEffect(() => {
     if (!("Notification" in window)) return;
@@ -468,18 +496,41 @@ export default function App({ onSignOut }) {
     return () => clearInterval(iv);
   }, [events, typeById]);
 
+  // ---------- Tastatur erkennen: Tab-Leiste ausblenden ----------
+  useEffect(() => {
+    const NO_KBD = ["checkbox", "radio", "button", "submit", "file", "range", "color", "date", "time", "datetime-local", "month", "week"];
+    const isText = (el) => !!el && ((el.tagName === "INPUT" && !NO_KBD.includes(el.type)) || el.tagName === "TEXTAREA" || el.isContentEditable);
+    const onIn = (e) => { if (isText(e.target)) setKbd(true); };
+    const onOut = () => setTimeout(() => setKbd(isText(document.activeElement)), 60);
+    document.addEventListener("focusin", onIn);
+    document.addEventListener("focusout", onOut);
+    return () => { document.removeEventListener("focusin", onIn); document.removeEventListener("focusout", onOut); };
+  }, []);
+
+  // Beim Tab-/Ansichtswechsel oben beginnen (sonst „erbt" die Woche die
+  // Scrollposition der Tagesansicht und die Tagesköpfe sind weg).
+  useEffect(() => { window.scrollTo(0, 0); }, [tab, calMode, listMode]);
+
   // ---------- Aktionen ----------
   function openNew(prefill = {}) {
-    const base = blankEvent({ areas, types, users, activeUserId: settings.activeUserId });
+    const base = blankEvent({ activeUserId });
     setEditor({ draft: { ...base, ...prefill }, isNew: true });
   }
-  function openQuick(q) {
-    // Titel + Icon vorbelegen (Icon erscheint später am Termin im Kalender).
-    // Priorität, Bereich, Terminart wählt man weiterhin selbst.
-    openNew({ title: q.label, icon: q.icon });
+  function openNewAt(iso, time) {
+    const s = time || "09:00";
+    openNew({ date: iso, endDate: iso, start: s, end: minToTime(Math.min(timeToMin(s) + 60, 23 * 60 + 59)) });
+  }
+  function openNewFromView() {
+    // Neuer Termin am gerade gezeigten Tag (Kalender), sonst heute
+    const today = todayISO();
+    const target = tab === "kalender" && cursor !== today ? (calMode === "week" && calDays ? (calDays.includes(today) ? today : calDays[0]) : cursor) : today;
+    if (target !== today) return openNewAt(target, "09:00");
+    // heute: nächste volle Stunde (spät abends: morgen 09:00)
+    const h = new Date().getHours() + 1;
+    if (h <= 22) openNewAt(today, `${String(Math.max(h, 7)).padStart(2, "0")}:00`);
+    else openNewAt(toISODate(addDays(parseISODate(today), 1)), "09:00");
   }
   function openEvent(ev) {
-    // ev kann ein Vorkommen sein -> Basis-Termin laden
     const base = events.find((x) => x.id === ev.id) || ev;
     setEditor({ draft: { ...base }, isNew: false, occDate: ev.date });
   }
@@ -500,44 +551,26 @@ export default function App({ onSignOut }) {
     deleteWithUndo("event", confirmDel);
     setConfirmDel(null); setEditor(null);
   }
-
-  function changeView(v) { setView(v); setMenuOpen(false); }
-
-  // Hintergrund hinter der Löschen-Rückfrage nicht mitscrollen (iOS)
   useScrollLock(!!confirmDel);
 
-  // Menü per Esc schließen (Tastatur/iPad mit Tastatur)
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onKey = (e) => { if (e.key === "Escape") setMenuOpen(false); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [menuOpen]);
+  function openDay(iso) { setCursor(iso); setCalMode("day"); setTab("kalender"); }
+  function openList(m) { setListMode(m); setTab("listen"); }
 
-  // Aktiven Tab in der (am iPhone horizontal scrollenden) Tab-Leiste sichtbar
-  // halten – z. B. „Arbeit" ganz rechts oder nach einem Sprung aus der Suche.
-  const tabBarRef = useRef(null);
-  useEffect(() => {
-    const bar = tabBarRef.current;
-    const el = bar && bar.querySelector('[aria-current="page"]');
-    if (!el) return;
-    const b = bar.getBoundingClientRect(), r = el.getBoundingClientRect();
-    if (r.left < b.left || r.right > b.right) {
-      bar.scrollBy({ left: r.left < b.left ? r.left - b.left - 12 : r.right - b.right + 12, behavior: "smooth" });
-    }
-  }, [view, loaded]);
   function navStep(dir) {
     const c = parseISODate(cursor);
-    if (view === "day") setCursor(toISODate(addDays(c, dir)));
-    else if (view === "week") setCursor(toISODate(addDays(c, dir * 7)));
-    else if (view === "month") setCursor(toISODate(addMonths(c, dir)));
+    if (calMode === "day") setCursor(toISODate(addDays(c, dir)));
+    else if (calMode === "3day") setCursor(toISODate(addDays(c, dir * 3)));
+    else if (calMode === "week") setCursor(toISODate(addDays(c, dir * 7)));
+    else {
+      const y = c.getFullYear(), m = c.getMonth() + dir;
+      const last = new Date(y, m + 1, 0).getDate();
+      setCursor(toISODate(new Date(y, m, Math.min(c.getDate(), last))));
+    }
   }
   function goToday() { setCursor(todayISO()); }
 
-  // Neu laden: neueste App-Version (Service-Worker aktualisieren) + frische Cloud-Daten.
   async function reloadApp() {
     flash("Wird aktualisiert …");
-    setMenuOpen(false);
     try {
       if ("serviceWorker" in navigator) {
         const regs = await navigator.serviceWorker.getRegistrations();
@@ -546,29 +579,22 @@ export default function App({ onSignOut }) {
     } catch { /* egal – trotzdem neu laden */ }
     setTimeout(() => window.location.reload(), 250);
   }
-
   async function requestNotifications() {
     if (!("Notification" in window)) { flash("Benachrichtigungen werden hier nicht unterstützt.", "warn"); return; }
     const p = await Notification.requestPermission();
     flash(p === "granted" ? "Benachrichtigungen aktiviert." : "Benachrichtigungen nicht erlaubt.", p === "granted" ? "info" : "warn");
-    setMenuOpen(false);
   }
   function exportICS() {
-    if (filteredEvents.length === 0) { flash("Keine Termine zum Export.", "warn"); return; }
-    const ics = buildICS(filteredEvents,
+    if (events.length === 0) { flash("Keine Termine zum Export.", "warn"); return; }
+    const ics = buildICS(events,
       (id) => (typeById(id)?.name || ""), (id) => (areaById(id)?.name || ""), (id) => (userById(id)?.name || ""));
     downloadFile("kalender.ics", ics, "text/calendar");
     flash("ICS-Datei exportiert (Outlook / Google / Apple).");
-    setMenuOpen(false);
   }
   function exportJSON() {
-    downloadFile("kalender-backup.json", JSON.stringify({ _copyright: "Copyright by Patrick Thorn", users, areas, types, events, tasks, shopping, notes, gossip, shopFav, shopStore, settings }, null, 2), "application/json");
+    downloadFile("kalender-backup.json", JSON.stringify({ _copyright: "Copyright by Patrick Thorn", users, areas, types, events, tasks, shopping, notes, gossip, shopFav, shopStore, shopWord, settings }, null, 2), "application/json");
     flash("JSON-Backup exportiert.");
-    setMenuOpen(false);
   }
-  // JSON-Backup wiederherstellen: liest die Datei, ersetzt alle Sammlungen.
-  // persist.* difft gegen den aktuellen Stand -> entfernte Einträge werden gelöscht,
-  // vorhandene aktualisiert (robuster Restore über alle Geräte).
   function importJSON(file) {
     if (!file) return;
     const reader = new FileReader();
@@ -577,8 +603,7 @@ export default function App({ onSignOut }) {
       try { d = JSON.parse(reader.result); }
       catch { flash("Backup konnte nicht gelesen werden (kein gültiges JSON).", "error"); return; }
       if (!d || typeof d !== "object") { flash("Ungültige Backup-Datei.", "error"); return; }
-      if (typeof window !== "undefined" &&
-        !window.confirm("Aktuelle Daten werden durch das Backup ersetzt. Fortfahren?")) return;
+      if (!window.confirm("Aktuelle Daten werden durch das Backup ersetzt. Fortfahren?")) return;
       if (Array.isArray(d.users) && d.users.length) persist.users(d.users);
       if (Array.isArray(d.areas) && d.areas.length) persist.areas(d.areas);
       if (Array.isArray(d.types) && d.types.length) persist.types(d.types);
@@ -589,268 +614,289 @@ export default function App({ onSignOut }) {
       if (Array.isArray(d.gossip)) persist.gossip(d.gossip);
       if (Array.isArray(d.shopFav)) persist.shopFav(d.shopFav);
       if (Array.isArray(d.shopStore)) persist.shopStore(d.shopStore);
+      if (Array.isArray(d.shopWord)) persist.shopWord(d.shopWord);
       if (d.settings && typeof d.settings === "object") persist.settings({ ...settings, ...d.settings });
       flash("Backup wiederhergestellt.");
-      setMenuOpen(false);
+      setSheet(null);
     };
     reader.onerror = () => flash("Backup konnte nicht gelesen werden.", "error");
     reader.readAsText(file);
   }
 
-  if (loadError) {
+  const cssVars = {
+    "--glass": t.glass, "--glass-border": t.glassBorder, "--glass-hi": t.glassHi, "--glass-shadow": t.glassShadow,
+    "--card": t.surface, "--card-border": t.cardBorder, "--card-shadow": t.cardShadow,
+  };
+
+  if (loadError || !loaded) {
     return (
-      <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 14, padding: 24, textAlign: "center", background: t.bg, color: t.text, fontFamily: FONT }}>
-        <div style={{ fontSize: 34 }}>⚠️</div>
-        <div style={{ fontWeight: 800, fontSize: 17 }}>Daten konnten nicht geladen werden</div>
-        <div style={{ fontSize: 14, color: t.muted, maxWidth: 320 }}>
-          Bitte Internetverbindung prüfen. Deine Daten sind sicher in der Cloud – es wurde nichts verändert.
+      <div className="app-root" style={{ ...cssVars, minHeight: "100vh", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 14, padding: 24, textAlign: "center", color: t.text, fontFamily: FONT }}>
+        <div className="aurora" style={{ background: t.aurora }} />
+        <div className="app-layer" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 14 }}>
+          {loadError ? (
+            <>
+              <div style={{ fontSize: 34 }}>⚠️</div>
+              <div style={{ fontWeight: 750, fontSize: 19 }}>Daten konnten nicht geladen werden</div>
+              <div style={{ fontSize: 15, color: t.muted, maxWidth: 320 }}>Bitte Internetverbindung prüfen. Deine Daten sind sicher in der Cloud – es wurde nichts verändert.</div>
+              <Btn t={t} kind="primary" onClick={() => window.location.reload()}>Erneut versuchen</Btn>
+            </>
+          ) : (
+            <><AppLogo size={56} accent={t.accent} /><div style={{ color: t.muted, fontSize: 15 }}>Kalender lädt …</div></>
+          )}
         </div>
-        <Btn t={t} kind="primary" onClick={() => window.location.reload()}>Erneut versuchen</Btn>
       </div>
     );
   }
-  if (!loaded) {
-    return <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: t.bg, color: t.muted, fontFamily: FONT }}>Kalender lädt …</div>;
-  }
 
-  const headerTitle = (() => {
-    const c = parseISODate(cursor);
-    if (view === "day") return `${fmtDateShort(cursor)} · KW ${isoWeek(cursor)}`;
-    if (view === "week") return fmtWeekTitle(toISODate(startOfWeek(c)));
-    if (view === "month") return `${MONTHS[c.getMonth()]} ${c.getFullYear()}`;
-    return "Dashboard";
-  })();
+  // ---------- Kopfbereich je Tab ----------
+  const c = parseISODate(cursor);
+  const searchBtn = <CircleBtn t={t} label="Suche" onClick={() => setSheet("search")}><Icon name="search" size={20} /></CircleBtn>;
+  const avatarBtn = (
+    <button onClick={() => setSheet("settings")} aria-label={`Einstellungen (${activeUser?.name || ""})`} className="glass press" style={{
+      width: 42, height: 42, borderRadius: "50%", padding: 0, display: "grid", placeItems: "center", cursor: "pointer", flex: "none",
+    }}><UserAvatar user={activeUser} size={32} title={`Ich: ${activeUser?.name || ""}`} /></button>
+  );
+  const globalBtns = wide ? null : <>{searchBtn}{avatarBtn}</>;
+  const filterBtn = (
+    <CircleBtn t={t} label={activeFilterCount ? `Filter (${activeFilterCount} aktiv)` : "Filter"} onClick={() => setSheet("filter")} badge={activeFilterCount || null}>
+      <Icon name="sliders" size={19} />
+    </CircleBtn>
+  );
 
-  const VIEW_TABS = [
-    { id: "dashboard", label: "Start" },
-    { id: "day", label: "Tag" },
-    { id: "week", label: "Woche" },
-    { id: "month", label: "Monat" },
-    { id: "tasks", label: "Aufgaben" },
-    { id: "shopping", label: "Einkauf" },
-    { id: "notes", label: "Nice to know" },
-    { id: "gossip", label: "Gossip" },
-    { id: "work", label: "Arbeit" },
-  ];
-  // Anzahl aktiver Filter – sonst fehlen Termine scheinbar grundlos, wenn das
-  // Filter-Panel zugeklappt ist.
-  const activeFilterCount = [fUser, fArea, fPrio, fType, fPart].filter((x) => x !== "all").length;
-  const showNav = ["day", "week", "month"].includes(view);
-  const isList = ["tasks", "shopping", "notes", "gossip"].includes(view); // eigene Eingabe, kein Termin-Toolbar
+  let calSub = "";
+  if (calMode === "day") calSub = `${WEEKDAYS_LONG[(c.getDay() + 6) % 7]}, ${c.getDate()}. ${MONTHS[c.getMonth()]} · KW ${isoWeek(cursor)}`;
+  else if (calMode === "month") calSub = `KW ${isoWeek(range[0])}–${isoWeek(range[1])}`;
+  else calSub = `${dm(calDays[0])}–${dm(calDays[calDays.length - 1])} · KW ${isoWeek(calDays[0])}${isoWeek(calDays[0]) !== isoWeek(calDays[calDays.length - 1]) ? "/" + isoWeek(calDays[calDays.length - 1]) : ""}`;
+  const calRef = calMode === "month" ? c : parseISODate(calDays[calMode === "day" ? 0 : Math.floor(calDays.length / 2)]);
+  const calTitle = `${MONTHS[calRef.getMonth()]}${calRef.getFullYear() !== new Date().getFullYear() || wide ? " " + calRef.getFullYear() : ""}`;
 
-  // ---------- Globale Suche über alle Bereiche ----------
-  const q = search.trim().toLowerCase();
-  const searching = q.length > 0;
-  const hay = (...parts) => parts.filter(Boolean).join(" ").toLowerCase();
-  const searchResults = !searching ? [] : [
-    ...events.filter((x) => hay(x.title, x.description, x.location, x.address, x.notes).includes(q))
-      .map((x) => ({ kind: "event", item: x, ts: x.createdAt, title: x.title, who: x.creatorId,
-        icon: x.icon || typeById(x.typeId)?.icon || "📅", label: "Termin",
-        sub: `${x.date?.slice(8, 10)}.${x.date?.slice(5, 7)}.` })),
-    ...tasks.filter((x) => hay(x.title, x.description).includes(q))
-      .map((x) => ({ kind: "tasks", item: x, ts: x.createdAt, title: x.title, who: x.addedBy, icon: "✅", label: "Aufgabe" })),
-    ...shopping.filter((x) => hay(x.text).includes(q))
-      .map((x) => ({ kind: "shopping", item: x, ts: x.createdAt, title: x.text, who: x.addedBy, icon: "🛒", label: "Einkauf" })),
-    ...notes.filter((x) => hay(x.title, x.text).includes(q))
-      .map((x) => ({ kind: "notes", item: x, ts: x.createdAt, title: x.title || x.text, who: x.addedBy, icon: "💡", label: "Nice to know" })),
-    ...gossip.filter((x) => hay(x.title, x.text).includes(q))
-      .map((x) => ({ kind: "gossip", item: x, ts: x.createdAt, title: x.title || x.text, who: x.addedBy, icon: "🍵", label: "Gossip" })),
-  ].sort((a, b) => (b.ts || 0) - (a.ts || 0));
-  function openResult(r) {
-    if (r.kind === "event") { openEvent(r.item); return; }
-    changeView(r.kind);            // zum passenden Tab wechseln …
-    setSearch("");                 // … Suche leeren, damit der Tab erscheint …
-    setHighlightId(r.item.id);     // … und den Treffer dort anspringen/hervorheben
-  }
+  const bottomPad = wide ? 24 : "calc(100px + env(safe-area-inset-bottom))";
+  const fill = (tab === "kalender" && calMode !== "month") || (tab === "arbeit" && workMode === "week");
+  const shopOpen = shopping.filter((x) => !x.done).length;
+  const tasksOpen = tasks.filter((x) => !x.done).length;
+  const showFab = tab !== "listen";
+
+  const todayTitle = (() => { const d = new Date(); return `${WEEKDAYS_LONG[(d.getDay() + 6) % 7]}, ${d.getDate()}. ${MONTHS[d.getMonth()]} · KW ${isoWeek(todayISO())}`; })();
 
   return (
-    <div className="app-root" style={{ minHeight: "100vh", background: t.bg, color: t.text, fontFamily: FONT, paddingBottom: "calc(90px + env(safe-area-inset-bottom))", zoom: 0.9 }}>
-      {/* ===== Header ===== */}
-      <header style={{ background: t.navy, color: "#fff", position: "sticky", top: 0, zIndex: 100, boxShadow: "0 2px 12px rgba(0,0,0,.25)" }}>
-        <div style={{ maxWidth: 980, margin: "0 auto", padding: "max(10px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) 10px max(14px, env(safe-area-inset-left))" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", rowGap: 6 }}>
-            <AppLogo size={34} accent={t.accent} />
-            <span className="hdr-brand" style={{ fontWeight: 900, fontSize: 18, letterSpacing: "-.01em" }}>Kalender</span>
-            <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8 }}>
-              {/* aktiver Benutzer (Ersteller neuer Einträge) */}
-              <span className="hdr-label" style={{ fontSize: 10.5, fontWeight: 700, color: "rgba(255,255,255,.7)", whiteSpace: "nowrap" }}>Angemeldet als</span>
-              <select value={settings.activeUserId} onChange={(e) => persist.settings({ ...settings, activeUserId: e.target.value })}
-                title="Aktiver Benutzer" aria-label="Angemeldet als" style={{
-                  background: "rgba(255,255,255,.12)", color: "#fff", border: "1px solid rgba(255,255,255,.2)",
-                  borderRadius: 8, padding: "6px 8px", fontSize: 13, fontWeight: 700, fontFamily: "inherit",
-                  maxWidth: 130, minWidth: 0, minHeight: 44,
-                }}>
-                {users.map((u) => <option key={u.id} value={u.id} style={{ color: "#111" }}>{u.name}{u.role === "admin" ? " ★" : ""}</option>)}
-              </select>
-              <button onClick={reloadApp} title="Neu laden (neueste Version & Daten)" aria-label="Neu laden" style={hBtn}><Icon name="refresh" /></button>
-              <button onClick={() => persist.settings({ ...settings, themeMode: settings.themeMode === "dark" ? "light" : "dark" })}
-                title="Hell/Dunkel" aria-label={settings.themeMode === "dark" ? "Hellen Modus einschalten" : "Dunklen Modus einschalten"} style={hBtn}><Icon name={settings.themeMode === "dark" ? "sun" : "moon"} /></button>
-              {isAdmin && <button onClick={() => setAdminOpen(true)} title="Verwaltung" aria-label="Verwaltung" style={hBtn}><Icon name="settings" /></button>}
-              <div style={{ position: "relative" }}>
-                <button onClick={() => setMenuOpen((o) => !o)} title="Menü" aria-label="Menü" aria-haspopup="menu" aria-expanded={menuOpen} style={hBtn}><Icon name="more" size={22} /></button>
-                {/* Hintergrund zum Schließen: MUSS im Header liegen (gleicher
-                    Stapelkontext wie das Menü). Außerhalb lag er über dem
-                    ganzen Header samt Menü – jeder Tipp schloss nur das Menü. */}
-                {menuOpen && <div onClick={() => setMenuOpen(false)} style={{ position: "fixed", inset: 0, zIndex: 120 }} />}
-                {menuOpen && (
-                  <div role="menu" style={{
-                    position: "absolute", right: 0, top: 48, background: t.surface, color: t.text,
-                    border: `1px solid ${t.border}`, borderRadius: 10, boxShadow: t.shadow, padding: 6, width: 232, zIndex: 130,
-                  }}>
-                    {[
-                      ["🔄 App neu laden", reloadApp],
-                      ["🔔 Benachrichtigungen aktivieren", requestNotifications],
-                      ["📤 Export ICS (Outlook/Google/Apple)", exportICS],
-                      ["💾 JSON-Backup", exportJSON],
-                      ["🗓️ Dienstplan importieren (ICS)", () => { setMenuOpen(false); setRosterOpen(true); }],
-                      ["📥 Backup wiederherstellen", () => { setMenuOpen(false); fileInputRef.current?.click(); }],
-                      ...(onSignOut ? [["🚪 Abmelden", () => { setMenuOpen(false); if (window.confirm("Wirklich abmelden?")) onSignOut(); }]] : []),
-                    ].map(([label, fn]) => (
-                      <button key={label} role="menuitem" onClick={fn} style={menuItem(t)}>{label}</button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
+    <div className="app-root" style={{ ...cssVars, minHeight: "100vh", color: t.text, fontFamily: FONT }}>
+      <div className="aurora" style={{ background: t.aurora }} />
+      {/* Statusleiste (iOS zeigt weiße Schrift) lesbar halten */}
+      <div className="scrim-top" style={{ background: mode === "light" ? "rgba(18,30,58,.94)" : "linear-gradient(rgba(6,11,24,.92), rgba(6,11,24,.6))" }} />
 
-          {/* Ansicht-Tabs */}
-          <div ref={tabBarRef} className="tab-scroll" style={{ marginTop: 10, overflowX: "auto", paddingBottom: 2 }}>
-            <div style={{ display: "inline-flex", gap: 4 }}>
-              {VIEW_TABS.map((v) => (
-                <button key={v.id} onClick={() => changeView(v.id)} aria-current={view === v.id ? "page" : undefined} style={{
-                  border: "none", borderRadius: 9, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap",
-                  padding: "0 14px", minHeight: 44, fontSize: 13.5, fontWeight: 700,
-                  background: view === v.id ? "#fff" : "rgba(255,255,255,.10)",
-                  color: view === v.id ? t.navy : "#fff",
-                }}>{v.label}</button>
-              ))}
+      <div className="app-layer">
+        {/* ===== iPad: Tab-Leiste oben ===== */}
+        {wide && (
+          <div style={{ position: "sticky", top: 0, zIndex: 100, padding: "calc(env(safe-area-inset-top) + 10px) 24px 8px", display: "flex", alignItems: "center", gap: 12 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flex: "1 1 0", minWidth: 0 }}>
+              <AppLogo size={34} accent={t.accent} />
+              <span style={{ fontWeight: 750, fontSize: 18, letterSpacing: "-.01em" }}>Kalender</span>
             </div>
-          </div>
-        </div>
-      </header>
-
-      <main style={{ maxWidth: 980, margin: "0 auto", padding: "14px max(12px, env(safe-area-inset-right)) 14px max(12px, env(safe-area-inset-left))" }}>
-        {/* ===== Schnellanlage (nur auf der Startseite) ===== */}
-        {view === "dashboard" && !searching && (
-          <div style={{ marginBottom: 14 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 7 }}>
-              <span style={{ fontSize: 12, fontWeight: 800, color: t.muted, letterSpacing: ".03em" }}>SCHNELLANLAGE</span>
-            </div>
-            <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
-              {QUICK_TEMPLATES.map((q) => {
-                const icon = q.icon || typeById(q.typeId)?.icon || "📌";
+            <nav className="glass" aria-label="Bereiche" style={{ display: "flex", padding: 4, borderRadius: 999, gap: 2 }}>
+              {TABS.map((tb) => {
+                const on = tab === tb.id;
                 return (
-                  <button key={q.id} onClick={() => openQuick(q)} style={{
-                    display: "flex", alignItems: "center", gap: 5, background: t.surface, color: t.text,
-                    border: `1px solid ${t.border}`, borderRadius: 20, padding: "0 12px", minHeight: 38,
-                    fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "inherit",
-                  }}>{icon} {q.label}</button>
+                  <button key={tb.id} onClick={() => setTab(tb.id)} aria-current={on ? "page" : undefined} style={{
+                    display: "inline-flex", alignItems: "center", gap: 7, minHeight: 40, padding: "0 16px", borderRadius: 999, border: "none",
+                    cursor: "pointer", fontFamily: "inherit", fontSize: 15, fontWeight: on ? 700 : 600,
+                    background: on ? t.segOn : "transparent", color: on ? t.accentText : t.muted,
+                    boxShadow: on ? `inset 0 1px 0 ${t.glassHi}, 0 2px 8px rgba(0,0,0,.15)` : "none",
+                  }}><Icon name={tb.icon} size={18} />{tb.label}</button>
                 );
               })}
+            </nav>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flex: "1 1 0", justifyContent: "flex-end" }}>
+              {searchBtn}
+              {showFab && <CircleBtn t={t} accent label="Neuer Termin" onClick={openNewFromView}><Icon name="plus" size={22} stroke={2.4} /></CircleBtn>}
+              {avatarBtn}
             </div>
           </div>
         )}
 
-        {/* ===== Suche & Filter ===== */}
-        <div style={{ marginBottom: 14 }}>
-            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-              {/* Kurzer Platzhalter: der lange Text wurde am iPhone abgeschnitten */}
-              <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="🔍 Überall suchen …"
-                aria-label="Suche über alles (Termine, Aufgaben, Einkauf, Notizen, Gossip)"
-                title="Sucht in Terminen, Aufgaben, Einkauf, Notizen und Gossip"
-                enterKeyHint="search" autoComplete="off"
-                onKeyDown={(e) => { if (e.key === "Escape") setSearch(""); }}
-                style={{ flex: 1, minWidth: 0, minHeight: 44, padding: "10px 12px", border: `1px solid ${t.border}`, borderRadius: 10, background: t.input, color: t.text, fontSize: 16, fontFamily: "inherit", outline: "none" }} />
-              {search && <Btn t={t} kind="ghost" onClick={() => setSearch("")} aria-label="Suche leeren" style={{ flex: "none", minWidth: 44 }}>✕</Btn>}
-              {!isList && (
-                <Btn t={t} kind={(showFilters || activeFilterCount > 0) ? "primary" : "ghost"}
-                  onClick={() => setShowFilters((o) => !o)} aria-expanded={showFilters}
-                  style={{ flex: "none", display: "inline-flex", alignItems: "center", gap: 6 }}>
-                  Filter
-                  {activeFilterCount > 0 && (
-                    <span style={{
-                      background: "rgba(255,255,255,.3)", borderRadius: 9, padding: "1px 6px",
-                      fontSize: 11, fontWeight: 800, lineHeight: 1.5,
-                    }}>{activeFilterCount}</span>
-                  )}
-                </Btn>
-              )}
-            </div>
-            {!isList && showFilters && (
-              <div style={{ marginTop: 10, background: t.surface, border: `1px solid ${t.cardBorder}`, boxShadow: t.cardShadow, borderRadius: 12, padding: 12, display: "flex", flexWrap: "wrap", gap: 12 }}>
-                <FilterSelect t={t} label="Benutzer" value={fUser} onChange={setFUser}
-                  options={[["all", "Alle"], ...users.map((u) => [u.id, u.name])]} />
-                <FilterSelect t={t} label="Bereich" value={fArea} onChange={setFArea}
-                  options={[["all", "Alle"], ...areas.map((a) => [a.id, a.name])]} />
-                <FilterSelect t={t} label="Priorität" value={fPrio} onChange={setFPrio}
-                  options={[["all", "Alle"], ...PRIORITIES.map((p) => [p.id, p.name])]} />
-                <FilterSelect t={t} label="Terminart" value={fType} onChange={setFType}
-                  options={[["all", "Alle"], ...types.filter((x) => x.active !== false).map((x) => [x.id, `${x.icon} ${x.name}`])]} />
-                <FilterSelect t={t} label="Dabei" value={fPart} onChange={setFPart}
-                  options={[["all", "Alle"], ["both", "Beide dabei"], ...users.map((u) => [u.id, `${u.name} dabei`])]} />
-                {(fUser !== "all" || fArea !== "all" || fPrio !== "all" || fType !== "all" || fPart !== "all") && (
-                  <button onClick={() => { setFUser("all"); setFArea("all"); setFPrio("all"); setFType("all"); setFPart("all"); }}
-                    style={{ alignSelf: "flex-end", background: "none", border: "none", color: t.accentText, fontWeight: 700, fontSize: 13, cursor: "pointer", fontFamily: "inherit", minHeight: 44, padding: "0 8px" }}>
-                    Zurücksetzen
-                  </button>
-                )}
+        <main style={{
+          maxWidth: wide ? 1180 : 760, margin: "0 auto",
+          padding: wide
+            ? `8px max(24px, env(safe-area-inset-right)) ${fill ? 0 : 40}px max(24px, env(safe-area-inset-left))`
+            : `calc(env(safe-area-inset-top) + 14px) max(16px, env(safe-area-inset-right)) ${fill ? "0px" : "calc(110px + env(safe-area-inset-bottom))"} max(16px, env(safe-area-inset-left))`,
+        }}>
+          {/* ================= HEUTE ================= */}
+          {tab === "heute" && (
+            <>
+              <LargeTitle t={t} title="Heute" sub={todayTitle} right={globalBtns} />
+              <TodayView t={t} ctx={ctx} events={events} tasks={tasks} setTasks={persist.tasks} gossip={gossip} shoppingOpen={shopOpen}
+                onSelect={openEvent} onOpenList={openList} onPickDay={openDay} wide={wide} />
+            </>
+          )}
+
+          {/* ================= KALENDER ================= */}
+          {tab === "kalender" && (
+            <>
+              <LargeTitle t={t} title={calTitle} size={wide ? 34 : 30} right={<>{filterBtn}{globalBtns}</>} />
+              <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 12, flexWrap: wide ? "nowrap" : "wrap" }}>
+                <Segmented t={t} value={calMode} onChange={(v) => setCalMode(v)} options={CAL_MODES} style={{ flex: wide ? "0 1 420px" : "1 1 100%" }} />
+                <div style={{ display: "flex", alignItems: "center", gap: 10, flex: "1 1 auto", minWidth: 0, justifyContent: wide ? "flex-end" : "flex-start" }}>
+                  <NavGroup t={t} onPrev={() => navStep(-1)} onNext={() => navStep(1)} onToday={goToday}
+                    prevLabel={{ day: "Voriger Tag", "3day": "Vorige 3 Tage", week: "Vorige Woche", month: "Voriger Monat" }[calMode]}
+                    nextLabel={{ day: "Nächster Tag", "3day": "Nächste 3 Tage", week: "Nächste Woche", month: "Nächster Monat" }[calMode]} />
+                  <span aria-live="polite" style={{ fontSize: 14.5, color: t.muted, fontWeight: 600, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", order: wide ? -1 : 0 }}>{calSub}</span>
+                </div>
               </div>
-            )}
-          </div>
+              {activeFilterCount > 0 && (
+                <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 10, fontSize: 14, color: t.muted }}>
+                  <Icon name="sliders" size={15} />{activeFilterCount} Filter aktiv – nicht alle Termine sichtbar
+                  <button onClick={resetFilters} style={{ background: "none", border: "none", color: t.accentText, fontWeight: 650, fontSize: 14, cursor: "pointer", fontFamily: "inherit", padding: "8px 4px" }}>Zurücksetzen</button>
+                </div>
+              )}
+              <SwipeArea onPrev={() => navStep(-1)} onNext={() => navStep(1)} animKey={calMode + cursor} style={{ marginTop: 12 }}>
+                {calMode === "month"
+                  ? <MonthView t={t} ctx={ctx} dateISO={cursor} occ={occ} wide={wide} onSelect={openEvent}
+                      onPickDay={(iso) => { setCursor(iso); setCalMode("day"); }} onSelectDay={setCursor} onCreateAt={openNewAt} />
+                  : <TimeGrid t={t} ctx={ctx} days={calDays} occ={occ} wide={wide} onSelect={openEvent} bottomPad={bottomPad}
+                      onPickDay={(iso) => { setCursor(iso); setCalMode("day"); }} onPickDate={setCursor} onCreateAt={openNewAt} />}
+              </SwipeArea>
+            </>
+          )}
 
-        {/* ===== Globale Suchergebnisse ===== */}
-        {searching && (
-          <SearchResults t={t} results={searchResults} userById={userById} onOpen={openResult} query={search} />
-        )}
+          {/* ================= ARBEIT ================= */}
+          {tab === "arbeit" && (
+            <>
+              <LargeTitle t={t} title="Arbeit" sub={wide ? "AAA · Eurowings · Flug · Meeting · Simulator" : null}
+                right={<><CircleBtn t={t} label="Dienstplan importieren (ICS)" onClick={() => setRosterOpen(true)}><Icon name="download" size={19} /></CircleBtn>{globalBtns}</>} />
+              <div style={{ marginTop: 14 }}>
+                <WorkView t={t} ctx={ctx} events={events} mode={workMode} setMode={setWorkMode} wide={wide} bottomPad={bottomPad}
+                  onSelect={openEvent} onPickDay={openDay} onCreateAt={openNewAt} />
+              </div>
+            </>
+          )}
 
-        {/* ===== Datums-Navigation ===== */}
-        {showNav && !searching && (
-          <DateNav t={t} title={headerTitle} onPrev={() => navStep(-1)} onNext={() => navStep(1)} onToday={goToday}
-            prevLabel={view === "day" ? "Voriger Tag" : view === "week" ? "Vorige Woche" : "Voriger Monat"}
-            nextLabel={view === "day" ? "Nächster Tag" : view === "week" ? "Nächste Woche" : "Nächster Monat"}
-            style={{ marginBottom: 14 }} />
-        )}
+          {/* ================= LISTEN ================= */}
+          {tab === "listen" && (
+            <>
+              <LargeTitle t={t} title="Listen" right={globalBtns} />
+              <Segmented t={t} value={listMode} onChange={setListMode} style={{ marginTop: 12, marginBottom: 14, maxWidth: wide ? 560 : undefined }} options={[
+                { id: "tasks", label: "Aufgaben", badge: tasksOpen || null, badgeColor: t.muted },
+                { id: "shopping", label: "Einkauf", badge: shopOpen || null, badgeColor: t.muted },
+                { id: "notes", label: "Notizen" },
+                { id: "gossip", label: "Gossip" },
+              ]} />
+              {listMode === "tasks" && <Tasks t={t} ctx={ctx} tasks={tasks} setTasks={persist.tasks} />}
+              {listMode === "shopping" && <Shopping t={t} ctx={ctx} items={shopping} setItems={persist.shopping} setItemsFn={shopItemsFn}
+                favs={shopFav} setFavs={persist.shopFav} lists={shopStore} setLists={persist.shopStore}
+                words={shopWord} setWords={persist.shopWord} setWordsFn={shopWordsFn} wide={wide} />}
+              {listMode === "notes" && <NiceToKnow t={t} ctx={ctx} items={notes} setItems={persist.notes} />}
+              {listMode === "gossip" && <Gossip t={t} ctx={ctx} items={gossip} setItems={persist.gossip} />}
+            </>
+          )}
 
-        {/* ===== Ansicht ===== */}
-        {!searching && view === "dashboard" && (
-          <Dashboard t={t} ctx={ctx} allEvents={events} occ7={occ} tasks={tasks} gossip={gossip}
-            onSelect={openEvent} onOpenTab={changeView} />
-        )}
-        {!searching && view === "day" && <DayView t={t} ctx={ctx} dateISO={cursor} occ={occ} onSelect={openEvent} />}
-        {!searching && view === "week" && <WeekView t={t} ctx={ctx} dateISO={cursor} occ={occ} onSelect={openEvent}
-          onPickDay={(iso) => { setCursor(iso); setView("day"); }} />}
-        {!searching && view === "month" && <MonthView t={t} ctx={ctx} dateISO={cursor} occ={occ} onSelect={openEvent}
-          onPickDay={(iso) => { setCursor(iso); setView("day"); }} />}
-        {!searching && view === "tasks" && <Tasks t={t} ctx={ctx} tasks={tasks} setTasks={persist.tasks} />}
-        {!searching && view === "shopping" && <Shopping t={t} ctx={ctx} items={shopping} setItems={persist.shopping} favs={shopFav} setFavs={persist.shopFav} lists={shopStore} setLists={persist.shopStore} />}
-        {!searching && view === "notes" && <NiceToKnow t={t} ctx={ctx} items={notes} setItems={persist.notes} />}
-        {!searching && view === "gossip" && <Gossip t={t} ctx={ctx} items={gossip} setItems={persist.gossip} />}
-        {!searching && view === "work" && <WorkView t={t} ctx={ctx} events={filteredEvents} onSelect={openEvent} onImport={() => setRosterOpen(true)}
-          onPickDay={(iso) => { setCursor(iso); setView("day"); }} />}
+          {!fill && (
+            <div className="app-copyright" style={{ marginTop: 28, textAlign: "center", fontSize: 11, color: t.faint, fontWeight: 600, letterSpacing: ".02em" }}>
+              © Copyright by Patrick Thorn · v{__APP_VERSION__}
+            </div>
+          )}
+        </main>
+      </div>
 
-        {/* ===== Copyright (dezent, erscheint auch beim Drucken/PDF) ===== */}
-        <div className="app-copyright" style={{
-          marginTop: 24, paddingTop: 10, borderTop: `1px solid ${t.borderSoft}`,
-          textAlign: "center", fontSize: 10.5, color: t.faint, fontWeight: 600, letterSpacing: ".02em",
-        }}>© Copyright by Patrick Thorn · v{__APP_VERSION__}</div>
-      </main>
-
-      {/* Versteckter Datei-Input für „Backup wiederherstellen" */}
       <input ref={fileInputRef} type="file" accept="application/json,.json" style={{ display: "none" }}
         onChange={(e) => { const f = e.target.files && e.target.files[0]; if (f) importJSON(f); e.target.value = ""; }} />
 
-      {/* ===== Neuer-Termin-Button ===== */}
-      {!isList && (
-        <button onClick={() => openNew()} aria-label="Neuer Termin" style={{
-          position: "fixed", left: "50%", transform: "translateX(-50%)",
-          bottom: "calc(16px + env(safe-area-inset-bottom))", zIndex: 90,
-          width: 58, height: 58, borderRadius: "50%", background: t.accent, color: "#fff",
-          border: "none", fontSize: 30, cursor: "pointer", boxShadow: "0 8px 24px rgba(46,91,255,.5)", lineHeight: 1,
-        }}>+</button>
+      {/* ===== iPhone: schwebende Tab-Leiste + Neuer-Termin-Knopf ===== */}
+      {!wide && (
+        <div className={"tabbar-wrap" + (kbd ? " is-hidden" : "")} style={{
+          position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 100, pointerEvents: "none",
+          padding: "0 max(14px, env(safe-area-inset-right)) max(10px, calc(env(safe-area-inset-bottom) - 12px)) max(14px, env(safe-area-inset-left))",
+          display: "flex", alignItems: "center", gap: 10,
+        }}>
+          <nav className="glass" aria-label="Bereiche" style={{ flex: 1, display: "flex", padding: 5, borderRadius: 999, pointerEvents: "auto", minWidth: 0 }}>
+            {TABS.map((tb) => {
+              const on = tab === tb.id;
+              return (
+                <button key={tb.id} onClick={() => setTab(tb.id)} aria-current={on ? "page" : undefined} style={{
+                  flex: "1 1 0", minWidth: 0, height: 54, borderRadius: 999, border: "none", cursor: "pointer", fontFamily: "inherit",
+                  display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 2,
+                  background: on ? t.segOn : "transparent", color: on ? t.accentText : t.muted,
+                  boxShadow: on ? `inset 0 1px 0 ${t.glassHi}, 0 2px 8px rgba(0,0,0,.15)` : "none",
+                  fontSize: 11, fontWeight: on ? 700 : 600,
+                }}>
+                  <Icon name={tb.icon} size={23} stroke={on ? 2.3 : 2} />
+                  {tb.label}
+                </button>
+              );
+            })}
+          </nav>
+          {showFab && (
+            <button onClick={openNewFromView} aria-label="Neuer Termin" className="press" style={{
+              width: 64, height: 64, borderRadius: "50%", flex: "none", cursor: "pointer", pointerEvents: "auto",
+              display: "grid", placeItems: "center", color: "#fff", padding: 0, ...accentFill,
+            }}><Icon name="plus" size={30} stroke={2.4} /></button>
+          )}
+        </div>
       )}
 
-      {/* ===== Modals ===== */}
+      {/* ===== Sheets ===== */}
+      {sheet === "search" && (
+        <SearchSheet t={t} ctx={ctx} data={{ events, tasks, shopping, notes, gossip }} onClose={() => setSheet(null)}
+          onOpen={(r) => {
+            setSheet(null);
+            if (r.kind === "event") { openEvent(r.item); return; }
+            setListMode(r.kind); setTab("listen"); setHighlightId(r.item.id);
+          }} />
+      )}
+      {sheet === "filter" && (
+        <Modal t={t} title="Filter" onClose={() => setSheet(null)} onConfirm={() => setSheet(null)} confirmLabel="Fertig">
+          <Group t={t}>
+            <SelectRow t={t} label="Erstellt von" value={fUser} onChange={setFUser} options={[["all", "Alle"], ...users.map((u) => [u.id, u.name])]} />
+            <SelectRow t={t} label="Bereich" value={fArea} onChange={setFArea} options={[["all", "Alle"], ...areas.map((a) => [a.id, a.name])]} />
+            <SelectRow t={t} label="Priorität" value={fPrio} onChange={setFPrio} options={[["all", "Alle"], ...PRIORITIES.map((p) => [p.id, p.name])]} />
+            <SelectRow t={t} label="Terminart" value={fType} onChange={setFType} options={[["all", "Alle"], ...types.filter((x) => x.active !== false).map((x) => [x.id, `${x.icon} ${x.name}`])]} />
+            <SelectRow t={t} label="Dabei" value={fPart} onChange={setFPart} last options={[["all", "Alle"], ["both", "Alle gemeinsam"], ...users.map((u) => [u.id, `${u.name} dabei`])]} />
+          </Group>
+          {activeFilterCount > 0 && <Btn t={t} kind="ghost" onClick={resetFilters} style={{ width: "100%" }}>Alle Filter zurücksetzen</Btn>}
+          <div style={{ fontSize: 13, color: t.faint, marginTop: 10, textAlign: "center" }}>Filter wirken im Kalender-Tab.</div>
+        </Modal>
+      )}
+      {(sheet === "settings" || sheet === "who") && (
+        <Modal t={t} title={sheet === "who" ? "Wer bist du?" : "Einstellungen"} onClose={() => setSheet(null)}>
+          {sheet === "who" && <div style={{ fontSize: 15, color: t.muted, margin: "0 4px 12px" }}>Neue Einträge werden mit deinem Namen gespeichert. Die Auswahl gilt nur für dieses Gerät.</div>}
+          <GroupLabel t={t}>Ich bin (auf diesem Gerät)</GroupLabel>
+          <Group t={t}>
+            {users.map((u, i) => (
+              <Row key={u.id} t={t} onClick={() => { chooseUser(u.id); if (sheet === "who") setSheet(null); }} last={i === users.length - 1}>
+                <UserAvatar user={u} size={30} title={u.name} />
+                <span style={{ flex: 1, fontWeight: 550 }}>{u.name}{u.role === "admin" ? <span style={{ color: t.faint, fontWeight: 500 }}> · Admin</span> : null}</span>
+                {u.id === activeUserId && <Icon name="check" size={20} style={{ color: t.accentText }} stroke={2.6} />}
+              </Row>
+            ))}
+          </Group>
+          {sheet === "settings" && (
+            <>
+              <GroupLabel t={t}>Darstellung</GroupLabel>
+              <Segmented t={t} value={themePref} onChange={setThemePref} options={[
+                { id: "auto", label: "Automatisch" }, { id: "light", label: "Hell" }, { id: "dark", label: "Dunkel" },
+              ]} />
+              <GroupLabel t={t}>Termine & Daten</GroupLabel>
+              <Group t={t}>
+                <Row t={t} icon={<Icon name="download" size={17} />} iconBg="#2FB57F" label="Dienstplan importieren (ICS)" onClick={() => { setSheet(null); setRosterOpen(true); }} />
+                <Row t={t} icon={<Icon name="upload" size={17} />} iconBg="#3D6BFF" label="Kalender exportieren (ICS)" onClick={exportICS} />
+                <Row t={t} icon={<Icon name="save" size={17} />} iconBg="#8E8E93" label="Backup speichern (JSON)" onClick={exportJSON} />
+                <Row t={t} icon={<Icon name="refresh" size={17} />} iconBg="#FF9F0A" label="Backup wiederherstellen" last onClick={() => fileInputRef.current?.click()} />
+              </Group>
+              <GroupLabel t={t}>App</GroupLabel>
+              <Group t={t}>
+                <Row t={t} icon={<Icon name="bell" size={17} />} iconBg="#FF3B30" label="Benachrichtigungen aktivieren" onClick={requestNotifications} />
+                <Row t={t} icon={<Icon name="refresh" size={17} />} iconBg="#5E5CE6" label="App neu laden" onClick={reloadApp} last={!isAdmin} />
+                {isAdmin && <Row t={t} icon={<Icon name="settings" size={17} />} iconBg="#636366" label="Verwaltung" last onClick={() => { setSheet(null); setAdminOpen(true); }} />}
+              </Group>
+              {onSignOut && (
+                <Group t={t}>
+                  <Row t={t} danger label="Abmelden" last onClick={() => { if (window.confirm("Wirklich abmelden?")) onSignOut(); }} style={{ justifyContent: "center", textAlign: "center" }} />
+                </Group>
+              )}
+              <div style={{ textAlign: "center", fontSize: 12, color: t.faint, marginTop: 8 }}>© Copyright by Patrick Thorn · v{__APP_VERSION__}</div>
+            </>
+          )}
+        </Modal>
+      )}
+
       {editor && (
         <EventEditor t={t} ctx={ctx} draft={editor.draft} isNew={editor.isNew}
           canEdit={canEditEvent(editor.draft)} onSave={saveEvent} onDelete={deleteEvent} onClose={() => setEditor(null)} />
@@ -858,7 +904,7 @@ export default function App({ onSignOut }) {
       {adminOpen && <Admin t={t} ctx={ctx} onClose={() => setAdminOpen(false)} />}
       {rosterOpen && (
         <RosterImport t={t} events={events} areas={areas} onClose={() => setRosterOpen(false)}
-          blank={() => blankEvent({ areas, types, users, activeUserId: settings.activeUserId })}
+          blank={() => blankEvent({ activeUserId })}
           onApply={(next, n) => {
             const prev = eventsRef.current;
             persist.events(next);
@@ -868,111 +914,108 @@ export default function App({ onSignOut }) {
           }} />
       )}
       {confirmDel && (
-        <div onClick={() => setConfirmDel(null)} style={{ position: "fixed", inset: 0, background: "rgba(5,10,22,.62)", zIndex: 300, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}>
-          <div onClick={(e) => e.stopPropagation()} style={{ background: t.surface, color: t.text, borderRadius: 14, border: `1px solid ${t.border}`, padding: 22, maxWidth: 360, width: "100%", boxShadow: t.shadow }}>
-            <div style={{ fontWeight: 800, fontSize: 16, marginBottom: 8 }}>Termin löschen?</div>
-            <div style={{ fontSize: 14, color: t.muted, marginBottom: 18 }}>„{confirmDel.title}" wird dauerhaft gelöscht.</div>
-            <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
-              <Btn t={t} kind="ghost" onClick={() => setConfirmDel(null)}>Abbrechen</Btn>
-              <Btn t={t} kind="danger" onClick={reallyDelete}>Löschen</Btn>
+        <div className="modal-ovl" onClick={() => setConfirmDel(null)} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.45)", zIndex: 300, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}>
+          <div className="modal-dlg" role="alertdialog" aria-modal="true" onClick={(e) => e.stopPropagation()} style={{
+            background: t.glassSheet, WebkitBackdropFilter: "blur(30px) saturate(180%)", backdropFilter: "blur(30px) saturate(180%)",
+            color: t.text, borderRadius: 26, border: `1px solid ${t.glassBorder}`, padding: "22px 18px 16px", maxWidth: 340, width: "100%", boxShadow: t.shadow, textAlign: "center",
+          }}>
+            <div style={{ fontWeight: 750, fontSize: 18, marginBottom: 6 }}>Termin löschen?</div>
+            <div style={{ fontSize: 15, color: t.muted, marginBottom: 18 }}>„{confirmDel.title || "(ohne Titel)"}"{confirmDel.recurrence && confirmDel.recurrence.freq !== "none" ? " und alle Wiederholungen" : ""} wird gelöscht.</div>
+            <div style={{ display: "flex", gap: 10 }}>
+              <Btn t={t} kind="ghost" onClick={() => setConfirmDel(null)} style={{ flex: 1 }}>Abbrechen</Btn>
+              <Btn t={t} kind="danger" onClick={reallyDelete} style={{ flex: 1 }}>Löschen</Btn>
             </div>
           </div>
         </div>
       )}
 
-      <Toast t={t} toast={toast} />
-
-      {/* „Rückgängig" nach dem Löschen – sitzt ÜBER dem Toast (gestapelt) */}
+      <Toast t={t} toast={toast} bottom={wide ? 24 : kbd ? 16 : 96} />
       {undo && (
-        <div role="status" style={{
-          position: "fixed", left: "50%", transform: "translateX(-50%)",
-          bottom: `calc(${toast ? 148 : 92}px + env(safe-area-inset-bottom))`, zIndex: 440,
-          background: t.navy, color: "#fff", borderRadius: 12, padding: "5px 6px 5px 16px",
-          display: "flex", alignItems: "center", gap: 14, maxWidth: "92vw",
-          boxShadow: "0 10px 30px rgba(0,0,0,.4)",
+        <div role="status" className="glass fade-up" style={{
+          position: "fixed", left: 0, right: 0, margin: "0 auto", width: "max-content",
+          bottom: `calc(${(wide ? 24 : kbd ? 16 : 96) + (toast ? 58 : 0)}px + env(safe-area-inset-bottom))`, zIndex: 440,
+          background: t.glassSheet, color: t.text, borderRadius: 20, padding: "6px 6px 6px 18px",
+          display: "flex", alignItems: "center", gap: 14, maxWidth: "calc(100vw - 32px)",
         }}>
-          <span style={{ fontSize: 14, fontWeight: 700 }}>{undo.msg}</span>
+          <span style={{ fontSize: 15, fontWeight: 650, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{undo.msg}</span>
           <button onClick={doUndo} style={{
-            background: "rgba(255,255,255,.18)", color: "#fff", border: "none", borderRadius: 8,
-            padding: "0 14px", minHeight: 44, fontSize: 13.5, fontWeight: 800, cursor: "pointer", fontFamily: "inherit",
+            ...accentFill, color: "#fff", borderRadius: 14, padding: "0 16px", minHeight: 42, fontSize: 14.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", flex: "none",
           }}>Rückgängig</button>
         </div>
       )}
-
-
     </div>
   );
 }
 
-const FONT = "Mulish, system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
-const hBtn = {
-  background: "rgba(255,255,255,.12)", color: "#fff", border: "1px solid rgba(255,255,255,.2)",
-  borderRadius: 9, width: 44, height: 44, fontSize: 17, cursor: "pointer", lineHeight: 1,
-  flex: "none", display: "inline-flex", alignItems: "center", justifyContent: "center", padding: 0,
-};
-const menuItem = (t) => ({
-  display: "block", width: "100%", textAlign: "left", background: "none", border: "none",
-  padding: "6px 10px", minHeight: 44, lineHeight: 1.25, fontSize: 13.5, fontWeight: 600, color: t.text, cursor: "pointer",
-  borderRadius: 7, fontFamily: "inherit",
-});
+const FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", Inter, "Segoe UI", Roboto, system-ui, sans-serif';
 
-function FilterSelect({ t, label, value, onChange, options }) {
-  return (
-    <label style={{ display: "block", minWidth: 0, flex: "1 1 130px" }}>
-      <div style={{ fontSize: 11, fontWeight: 700, color: t.muted, marginBottom: 4 }}>{label}</div>
-      <select value={value} onChange={(e) => onChange(e.target.value)} style={{
-        padding: "8px 10px", border: `1px solid ${t.border}`, borderRadius: 9, background: t.input,
-        color: t.text, fontSize: 16, fontFamily: "inherit", width: "100%", maxWidth: "100%", minWidth: 0,
-      }}>
-        {options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-      </select>
-    </label>
-  );
-}
+// =====================================================================
+//  Suche über alles (Termine, Aufgaben, Einkauf, Notizen, Gossip)
+// =====================================================================
+function SearchSheet({ t, ctx, data, onClose, onOpen }) {
+  const [q, setQ] = useState("");
+  const s = q.trim().toLowerCase();
+  const hay = (...parts) => parts.filter(Boolean).join(" ").toLowerCase();
+  const results = !s ? [] : [
+    ...data.events.filter((x) => hay(x.title, x.description, x.location, x.address, x.notes).includes(s))
+      .map((x) => {
+        const d = x.date ? parseISODate(x.date) : null;
+        return {
+          kind: "event", item: x, ts: x.date ? new Date(`${x.date}T${x.start || "00:00"}`).getTime() : 0, title: x.title, who: x.creatorId,
+          icon: x.icon || ctx.typeById(x.typeId)?.icon || "📅", label: "Termin",
+          sub: d ? `${WEEKDAYS[(d.getDay() + 6) % 7]} ${dm(x.date)}${d.getFullYear()}${x.allDay ? "" : " · " + x.start}` : "",
+        };
+      }),
+    ...data.tasks.filter((x) => hay(x.title, x.description).includes(s))
+      .map((x) => ({ kind: "tasks", item: x, ts: x.createdAt, title: x.title, who: x.addedBy, icon: x.done ? "☑️" : "✅", label: "Aufgabe" })),
+    ...data.shopping.filter((x) => hay(x.text).includes(s))
+      .map((x) => ({ kind: "shopping", item: x, ts: x.createdAt, title: x.text, who: x.addedBy, icon: "🛒", label: "Einkauf" })),
+    ...data.notes.filter((x) => hay(x.title, x.text).includes(s))
+      .map((x) => ({ kind: "notes", item: x, ts: x.createdAt, title: x.title || x.text, who: x.addedBy, icon: "💡", label: "Notiz" })),
+    ...data.gossip.filter((x) => hay(x.title, x.text).includes(s))
+      .map((x) => ({ kind: "gossip", item: x, ts: x.createdAt, title: x.title || x.text, who: x.addedBy, icon: "🍵", label: "Gossip" })),
+  ];
+  // Termine: kommende zuerst (nächster oben), dann vergangene; Rest nach Datum
+  const nowMs = Date.now();
+  const evs = results.filter((r) => r.kind === "event");
+  const upcoming = evs.filter((r) => r.ts >= nowMs - 86400000).sort((a, b) => a.ts - b.ts);
+  const past = evs.filter((r) => r.ts < nowMs - 86400000).sort((a, b) => b.ts - a.ts);
+  const rest = results.filter((r) => r.kind !== "event").sort((a, b) => (b.ts || 0) - (a.ts || 0));
+  const groups = [["Kommende Termine", upcoming], ["Aufgaben & Listen", rest], ["Vergangene Termine", past]].filter(([, l]) => l.length);
 
-// Globale Suchergebnisse über alle Bereiche
-function SearchResults({ t, results, userById, onOpen, query }) {
   return (
-    <div style={{ marginBottom: 18 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-        <h3 style={{ margin: 0, fontSize: 15, fontWeight: 800, color: t.text }}>🔍 Suchergebnisse</h3>
-        <span style={{ fontSize: 12, fontWeight: 700, color: t.muted }}>({results.length})</span>
+    <Modal t={t} title="Suche" onClose={onClose} tall>
+      <div style={{ position: "relative", marginBottom: 6 }}>
+        <span style={{ position: "absolute", left: 14, top: "50%", transform: "translateY(-50%)", color: t.faint }}><Icon name="search" size={19} /></span>
+        <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Termine, Aufgaben, Einkauf …" enterKeyHint="search" autoComplete="off"
+          aria-label="Suche über alles" style={{
+            width: "100%", minHeight: 48, padding: "10px 40px 10px 44px", borderRadius: 16, border: `1px solid ${t.border}`,
+            background: t.input, color: t.text, fontSize: 17, fontFamily: "inherit", outline: "none",
+          }} />
+        {q && <button onClick={() => setQ("")} aria-label="Suche leeren" style={{ position: "absolute", right: 4, top: "50%", transform: "translateY(-50%)", width: 40, height: 40, border: "none", background: "none", color: t.faint, cursor: "pointer", display: "grid", placeItems: "center" }}><Icon name="x" size={18} /></button>}
       </div>
-      {results.length === 0 ? (
-        <div style={{ fontSize: 13, color: t.faint, padding: "6px 0" }}>
-          Nichts gefunden für „{query.trim()}".
-        </div>
-      ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          {results.map((r, i) => {
-            const who = userById && userById(r.who);
-            return (
-              <button key={r.kind + (r.item.id || i)} onClick={() => onOpen(r)} style={{
-                display: "flex", alignItems: "center", gap: 9, width: "100%", textAlign: "left",
-                background: t.surface, border: `1px solid ${t.cardBorder}`, boxShadow: t.cardShadow, borderRadius: 10,
-                padding: "8px 11px", cursor: "pointer", fontFamily: "inherit", color: t.text,
-              }}>
-                <span style={{ fontSize: 17, flex: "none" }}>{r.icon}</span>
-                <span style={{ flex: 1, minWidth: 0 }}>
-                  <span style={{
-                    display: "block", fontWeight: 700, fontSize: 13.5, overflow: "hidden",
-                    textOverflow: "ellipsis", whiteSpace: "nowrap",
-                  }}>{r.title || "(ohne Titel)"}</span>
-                  <span style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 2, fontSize: 11.5, color: t.muted }}>
-                    <span style={{ fontWeight: 700 }}>{r.label}</span>
-                    {r.sub && <span>· {r.sub}</span>}
-                    {who && <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                      <span style={{ display: "inline-block", width: 8, height: 8, borderRadius: "50%", background: who.color }} />
-                      {who.name}
-                    </span>}
+      {!s && <div style={{ fontSize: 14.5, color: t.faint, textAlign: "center", padding: "26px 10px" }}>Sucht in Terminen, Aufgaben, Einkaufsliste, Notizen und Gossip.</div>}
+      {s && results.length === 0 && <div style={{ fontSize: 15, color: t.muted, textAlign: "center", padding: "26px 10px" }}>Nichts gefunden für „{q.trim()}".</div>}
+      {groups.map(([label, list]) => (
+        <React.Fragment key={label}>
+          <GroupLabel t={t}>{label} <span style={{ opacity: 0.7 }}>{list.length}</span></GroupLabel>
+          <Group t={t}>
+            {list.slice(0, 40).map((r, i) => {
+              const who = ctx.userById(r.who);
+              return (
+                <Row key={r.kind + r.item.id} t={t} onClick={() => onOpen(r)} last={i === Math.min(list.length, 40) - 1} style={{ minHeight: 56 }}>
+                  <span style={{ fontSize: 20, flex: "none", width: 26, textAlign: "center" }}>{r.icon}</span>
+                  <span style={{ flex: 1, minWidth: 0 }}>
+                    <span style={{ display: "block", fontWeight: 600, fontSize: 15.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.title || "(ohne Titel)"}</span>
+                    <span style={{ display: "block", fontSize: 12.5, color: t.muted }}>{r.label}{r.sub ? ` · ${r.sub}` : ""}{who ? ` · ${who.name}` : ""}</span>
                   </span>
-                </span>
-                <span style={{ flex: "none", fontSize: 15, color: t.faint }}>›</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </div>
+                  <Icon name="chevronRight" size={17} style={{ color: t.faint }} />
+                </Row>
+              );
+            })}
+          </Group>
+        </React.Fragment>
+      ))}
+    </Modal>
   );
 }

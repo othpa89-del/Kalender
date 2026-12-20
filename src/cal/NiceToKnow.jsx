@@ -4,7 +4,7 @@
 // ===========================================================================
 import React, { useState } from "react";
 import { uid } from "./data.js";
-import { Field, inputStyle, Btn, Dot, useHighlight } from "./components.jsx";
+import { Field, inputStyle, Btn, Dot, useHighlight, Icon, Pill } from "./components.jsx";
 
 // Rubriken: alphabetisch, Leer-Option immer ganz oben.
 export const NTK_RUBRIKEN = [
@@ -28,6 +28,7 @@ export function NiceToKnow({ t, ctx, items, setItems }) {
   const [text, setText] = useState("");
   const [rubrik, setRubrik] = useState("");
   const [editId, setEditId] = useState(null);
+  const [formOpen, setFormOpen] = useState(false);
   const [fRubrik, setFRubrik] = useState("all");
   const [sort, setSort] = useState("new");
   const sel = inputStyle(t, true);
@@ -51,7 +52,7 @@ export function NiceToKnow({ t, ctx, items, setItems }) {
       return (b.createdAt || 0) - (a.createdAt || 0); // Neueste zuerst
     });
 
-  function reset() { setTitle(""); setText(""); setRubrik(""); setEditId(null); }
+  function reset() { setTitle(""); setText(""); setRubrik(""); setEditId(null); setFormOpen(false); }
   function save() {
     if (!title.trim() && !text.trim()) return;
     if (editId) {
@@ -71,16 +72,13 @@ export function NiceToKnow({ t, ctx, items, setItems }) {
 
   return (
     <div>
-      <h2 style={{ margin: "0 0 4px", fontSize: 18, fontWeight: 800, color: t.text }}>💡 Nice to know</h2>
-      <p style={{ margin: "0 0 14px", fontSize: 13, color: t.muted }}>
-        Dinge, die man sich merken sollte – einfach notieren.
-      </p>
 
       {/* Eingabe */}
-      <div style={{ background: t.surface, border: `1px solid ${t.cardBorder}`, boxShadow: t.cardShadow, borderRadius: 12, padding: 12, marginBottom: 14 }}>
+      {formOpen || editId ? (
+      <div className="card" style={{ borderRadius: 22, padding: 14, marginBottom: 14 }}>
         <div style={{ fontWeight: 800, fontSize: 14, marginBottom: 8, color: t.text }}>{editId ? "Notiz bearbeiten" : "Neue Notiz"}</div>
         <Field t={t} dense label="Überschrift">
-          <input style={sel} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="z. B. WLAN-Passwort" />
+          <input autoFocus style={sel} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="z. B. WLAN-Passwort" />
         </Field>
         <Field t={t} dense label="Notiz">
           <textarea style={{ ...sel, minHeight: 54, resize: "vertical" }} value={text} onChange={(e) => setText(e.target.value)}
@@ -94,10 +92,15 @@ export function NiceToKnow({ t, ctx, items, setItems }) {
           </select>
         </Field>
         <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-          {editId && <Btn t={t} kind="ghost" onClick={reset}>Abbrechen</Btn>}
+          <Btn t={t} kind="ghost" onClick={reset}>Abbrechen</Btn>
           <Btn t={t} kind="primary" onClick={save}>{editId ? "Speichern" : "Hinzufügen"}</Btn>
         </div>
       </div>
+      ) : (
+        <button onClick={() => setFormOpen(true)} className="card press" style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", borderRadius: 20, padding: "14px 16px", marginBottom: 14, cursor: "pointer", fontFamily: "inherit", fontSize: 16, color: t.muted, textAlign: "left" }}>
+          <span style={{ color: t.accentText }}><Icon name="plus" size={20} /></span>Neue Notiz …
+        </button>
+      )}
 
       {/* Filter & Sortierung */}
       {items.length > 0 && (
@@ -137,7 +140,7 @@ export function NiceToKnow({ t, ctx, items, setItems }) {
             const r = rubrikById(x.rubrik);
             const who = ctx.userById && ctx.userById(x.addedBy);
             return (
-              <div key={x.id} id={"hl-" + x.id} style={{ background: t.surface, border: `1px solid ${t.cardBorder}`, boxShadow: t.cardShadow, borderRadius: 10, padding: "10px 12px" }}>
+              <div key={x.id} id={"hl-" + x.id} className="card" style={{ borderRadius: 18, padding: "12px 14px" }}>
                 <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     {x.title && <div style={{ fontWeight: 700, fontSize: 14, color: t.text, wordBreak: "break-word" }}>{x.title}</div>}
@@ -154,8 +157,8 @@ export function NiceToKnow({ t, ctx, items, setItems }) {
                     )}
                   </div>
                   <div style={{ display: "flex", gap: 12, flex: "none" }}>
-                    <button onClick={() => edit(x)} title="Bearbeiten" aria-label="Bearbeiten" style={iconBtn}>✏️</button>
-                    <button onClick={() => remove(x.id)} title="Löschen" aria-label="Löschen" style={iconBtn}>🗑️</button>
+                    <button onClick={() => edit(x)} title="Bearbeiten" aria-label="Bearbeiten" style={{ ...iconBtn, color: t.muted }}><Icon name="edit" size={18} /></button>
+                    <button onClick={() => remove(x.id)} title="Löschen" aria-label="Löschen" style={{ ...iconBtn, color: t.muted }}><Icon name="trash" size={18} /></button>
                   </div>
                 </div>
               </div>

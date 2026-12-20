@@ -1,150 +1,170 @@
 // ===========================================================================
-//  Tasks.jsx – Aufgaben- / To-do-Modul
+//  Tasks.jsx – Aufgaben / To-dos
+//  Schnell eintippen; Details (wer, Priorität, fällig) klappen beim Tippen auf.
+//  Liste nach Fälligkeit gruppiert. Wischen: → erledigt, ← löschen.
 // ===========================================================================
 import React, { useState } from "react";
-import { uid, PRIORITIES, priorityById, todayISO, fmtDateShort } from "./data.js";
-import { Field, inputStyle, Btn, Dot, useHighlight } from "./components.jsx";
+import { uid, PRIORITIES, priorityById, todayISO, addDays, parseISODate, toISODate, WEEKDAYS } from "./data.js";
+import { Btn, Dot, useHighlight, Icon, Segmented, GroupLabel, SwipeRow, DTPill, UserAvatar, accentFill } from "./components.jsx";
+
+const dm = (iso) => { const d = parseISODate(iso); return `${WEEKDAYS[(d.getDay() + 6) % 7]} ${d.getDate()}.${d.getMonth() + 1}.`; };
 
 export function Tasks({ t, ctx, tasks, setTasks }) {
-  const [f, setF] = useState(blankTask(ctx));
+  const [f, setF] = useState(blankTask());
   const [editId, setEditId] = useState(null);
   const [filter, setFilter] = useState("open"); // open | done | all
-  const sel = inputStyle(t, true);
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
-  // Treffer koennte durch den Filter "Offen" verborgen sein -> auf "Alle" stellen.
   React.useEffect(() => {
     if (ctx.highlightId && tasks.some((x) => x.id === ctx.highlightId)) setFilter("all");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ctx.highlightId]);
   useHighlight(ctx.highlightId, ctx.clearHighlight, () => ctx.flash && ctx.flash("Eintrag nicht mehr vorhanden.", "warn"));
 
+  const expanded = !!editId || !!f.title.trim();
+  function reset() { setF(blankTask()); setEditId(null); }
   function save() {
     if (!f.title.trim()) { ctx.flash("Bitte einen Titel eingeben.", "error"); return; }
-    if (editId) {
-      setTasks(tasks.map((x) => (x.id === editId ? { ...x, ...f } : x)));
-    } else {
-      setTasks([...tasks, { ...f, id: uid("task"), done: false, addedBy: ctx.activeUserId, createdAt: Date.now() }]);
-    }
-    setF(blankTask(ctx)); setEditId(null);
+    if (editId) setTasks(tasks.map((x) => (x.id === editId ? { ...x, ...f, title: f.title.trim() } : x)));
+    else setTasks([...tasks, { ...f, title: f.title.trim(), id: uid("task"), done: false, addedBy: ctx.activeUserId, createdAt: Date.now() }]);
+    reset();
   }
-  function edit(x) { setF({ ...x }); setEditId(x.id); window.scrollTo({ top: 0, behavior: "smooth" }); }
-  function toggle(id) { setTasks(tasks.map((x) => (x.id === id ? { ...x, done: !x.done } : x))); }
+  function edit(x) { setF({ title: x.title || "", description: x.description || "", assigneeId: x.assigneeId || "", due: x.due || "", priority: x.priority || "" }); setEditId(x.id); window.scrollTo({ top: 0, behavior: "smooth" }); }
+  function toggle(id) { setTasks(tasks.map((x) => (x.id === id ? { ...x, done: !x.done, doneAt: !x.done ? Date.now() : null } : x))); }
   function remove(id) {
-    const x = tasks.find((t) => t.id === id);
+    const x = tasks.find((y) => y.id === id);
     if (x && ctx.deleteWithUndo) ctx.deleteWithUndo("task", x);
     else setTasks(tasks.filter((y) => y.id !== id));
-    if (editId === id) { setF(blankTask(ctx)); setEditId(null); }
+    if (editId === id) reset();
   }
 
-  const visible = tasks
-    .filter((x) => filter === "all" ? true : filter === "done" ? x.done : !x.done)
-    .sort((a, b) => (a.done - b.done) || ((a.due || "9999") < (b.due || "9999") ? -1 : 1));
+  const today = todayISO();
+  const tomorrow = toISODate(addDays(parseISODate(today), 1));
+  const weekEnd = toISODate(addDays(parseISODate(today), 7));
+  const visible = tasks.filter((x) => (filter === "all" ? true : filter === "done" ? x.done : !x.done));
+  const byDue = (a, b) => ((a.due || "9999") < (b.due || "9999") ? -1 : (a.due || "9999") > (b.due || "9999") ? 1 : (a.createdAt || 0) - (b.createdAt || 0));
+  const groups = [
+    ["Überfällig", visible.filter((x) => !x.done && x.due && x.due < today)],
+    ["Heute", visible.filter((x) => !x.done && x.due === today)],
+    ["Morgen", visible.filter((x) => !x.done && x.due === tomorrow)],
+    ["Diese Woche", visible.filter((x) => !x.done && x.due > tomorrow && x.due <= weekEnd)],
+    ["Später", visible.filter((x) => !x.done && x.due > weekEnd)],
+    ["Ohne Datum", visible.filter((x) => !x.done && !x.due)],
+    ["Erledigt", visible.filter((x) => x.done).sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0))],
+  ].map(([label, list]) => [label, label === "Erledigt" ? list : list.slice().sort(byDue)]).filter(([, l]) => l.length);
+
+  const openCount = tasks.filter((x) => !x.done).length;
+  const doneCount = tasks.length - openCount;
+  const chipSel = { position: "relative", display: "inline-flex", alignItems: "center", gap: 6, minHeight: 36, padding: "0 12px", borderRadius: 999, fontSize: 14, fontWeight: 600, color: t.text, background: t.surface2, border: `1px solid ${t.border}` };
+  const who = ctx.userById(f.assigneeId);
+  const prio = f.priority ? priorityById(f.priority) : null;
 
   return (
     <div>
-      {/* Editor */}
-      <div style={{ background: t.surface, border: `1px solid ${t.cardBorder}`, boxShadow: t.cardShadow, borderRadius: 12, padding: 12, marginBottom: 14 }}>
-        <div style={{ fontWeight: 800, fontSize: 14, marginBottom: 8, color: t.text }}>{editId ? "Aufgabe bearbeiten" : "Neue Aufgabe"}</div>
-        <Field t={t} dense label="Titel" required>
-          <input style={sel} value={f.title} onChange={(e) => set("title", e.target.value)} placeholder="z. B. Hotel buchen" />
-        </Field>
-        <Field t={t} dense label="Beschreibung">
-          <textarea style={{ ...sel, minHeight: 38, resize: "vertical" }} value={f.description} onChange={(e) => set("description", e.target.value)} />
-        </Field>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <div style={{ flex: "1 1 130px", minWidth: 0 }}>
-            <Field t={t} dense label="Verantwortlich">
-              <select style={sel} value={f.assigneeId} onChange={(e) => set("assigneeId", e.target.value)}>
-                <option value="">– niemand –</option>
-                {ctx.users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
-              </select>
-            </Field>
-          </div>
-          <div style={{ flex: "1 1 130px", minWidth: 0 }}>
-            <Field t={t} dense label="Priorität">
-              <select style={sel} value={f.priority} onChange={(e) => set("priority", e.target.value)}>
-                <option value="">– keine –</option>
-                {PRIORITIES.map((p) => <option key={p.id} value={p.id}>{p.dot} {p.name}</option>)}
-              </select>
-            </Field>
-          </div>
+      {/* Eingabe */}
+      <div className="card" style={{ borderRadius: 22, padding: 6, marginBottom: 14 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <span style={{ paddingLeft: 10, color: t.faint }}><Icon name={editId ? "edit" : "plus"} size={20} /></span>
+          <input value={f.title} onChange={(e) => set("title", e.target.value)} placeholder={editId ? "Titel" : "Neue Aufgabe …"} aria-label="Aufgabe"
+            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); save(); } }} enterKeyHint="done" style={{
+              flex: 1, minWidth: 0, border: "none", background: "transparent", color: t.text, fontSize: 17, fontFamily: "inherit", outline: "none", padding: "11px 4px",
+            }} />
+          <button onClick={save} disabled={!f.title.trim()} aria-label={editId ? "Speichern" : "Hinzufügen"} className="press" style={{
+            width: 44, height: 44, borderRadius: "50%", flex: "none", padding: 0, display: "grid", placeItems: "center", color: "#fff",
+            cursor: f.title.trim() ? "pointer" : "default", opacity: f.title.trim() ? 1 : 0.4, ...accentFill,
+          }}><Icon name="check" size={22} stroke={2.6} /></button>
         </div>
-        {/* Voll­breit, damit das iOS-Datumsfeld nie über den Rand steht */}
-        <Field t={t} dense label="Fällig am">
-          <input type="date" style={sel} value={f.due} onChange={(e) => set("due", e.target.value)} />
-        </Field>
-        <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-          {editId && <Btn t={t} kind="ghost" onClick={() => { setF(blankTask(ctx)); setEditId(null); }}>Abbrechen</Btn>}
-          <Btn t={t} kind="primary" onClick={save}>{editId ? "Speichern" : "Hinzufügen"}</Btn>
-        </div>
+        {expanded && (
+          <div className="fade-up" style={{ padding: "4px 10px 8px" }}>
+            <textarea value={f.description} onChange={(e) => set("description", e.target.value)} placeholder="Beschreibung (optional)" aria-label="Beschreibung" rows={1}
+              style={{ width: "100%", border: "none", borderTop: `1px solid ${t.borderSoft}`, background: "transparent", color: t.text, fontSize: 15.5, fontFamily: "inherit", outline: "none", padding: "10px 4px", resize: "vertical" }} />
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+              <label style={chipSel}>
+                {who ? <UserAvatar user={who} size={20} title={who.name} /> : <Icon name="user" size={16} />}{who ? who.name : "Wer?"}
+                <select value={f.assigneeId} onChange={(e) => set("assigneeId", e.target.value)} aria-label="Verantwortlich" style={{ position: "absolute", inset: 0, opacity: 0, fontSize: 16, width: "100%" }}>
+                  <option value="">– niemand –</option>
+                  {ctx.users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+                </select>
+              </label>
+              <label style={chipSel}>
+                {prio ? <span>{prio.dot}</span> : <Icon name="flag" size={16} />}{prio ? prio.name : "Priorität"}
+                <select value={f.priority} onChange={(e) => set("priority", e.target.value)} aria-label="Priorität" style={{ position: "absolute", inset: 0, opacity: 0, fontSize: 16, width: "100%" }}>
+                  <option value="">– keine –</option>
+                  {PRIORITIES.map((p) => <option key={p.id} value={p.id}>{p.dot} {p.name}</option>)}
+                </select>
+              </label>
+              {f.due ? (
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  <DTPill t={t} type="date" value={f.due} onChange={(v) => set("due", v)} label="Fällig am" />
+                  <button onClick={() => set("due", "")} aria-label="Fälligkeit entfernen" style={{ width: 32, height: 32, border: "none", background: "none", color: t.faint, cursor: "pointer", display: "grid", placeItems: "center" }}><Icon name="x" size={15} /></button>
+                </span>
+              ) : (
+                <>
+                  <button onClick={() => set("due", today)} style={{ ...chipSel, cursor: "pointer", fontFamily: "inherit" }}>Heute</button>
+                  <button onClick={() => set("due", tomorrow)} style={{ ...chipSel, cursor: "pointer", fontFamily: "inherit" }}>Morgen</button>
+                  <label style={chipSel}><Icon name="calendar" size={16} />Datum
+                    <input type="date" onChange={(e) => set("due", e.target.value)} aria-label="Fällig am" style={{ position: "absolute", inset: 0, opacity: 0, fontSize: 16, width: "100%" }} />
+                  </label>
+                </>
+              )}
+              <span style={{ flex: 1 }} />
+              <Btn t={t} kind="ghost" onClick={reset} style={{ minHeight: 36, padding: "0 12px", fontSize: 14 }}>Abbrechen</Btn>
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* Liste */}
-      <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
-        <h3 style={{ margin: 0, fontSize: 15, fontWeight: 800, color: t.text }}>Aufgaben</h3>
-        <select value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Aufgaben anzeigen" style={{ ...sel, width: "auto", padding: "6px 8px", minHeight: 40 }}>
-          <option value="open">Offen</option>
-          <option value="done">Erledigt</option>
-          <option value="all">Alle</option>
-        </select>
-        <span style={{ marginLeft: "auto", fontSize: 12.5, color: t.muted }}>
-          {tasks.filter((x) => !x.done).length} offen · {tasks.filter((x) => x.done).length} erledigt
-        </span>
-      </div>
+      <Segmented t={t} small value={filter} onChange={setFilter} style={{ maxWidth: 360, marginBottom: 4 }} options={[
+        { id: "open", label: `Offen ${openCount || ""}` }, { id: "done", label: `Erledigt ${doneCount || ""}` }, { id: "all", label: "Alle" },
+      ]} />
 
-      {visible.length === 0 ? (
-        <div style={{ textAlign: "center", color: t.faint, padding: "40px 16px", fontSize: 14 }}>
-          <div style={{ fontSize: 30, marginBottom: 8 }}>✅</div>
-          {tasks.length === 0 ? "Noch keine Aufgaben. Oben eintragen."
-            : filter === "open" ? "Alles erledigt – keine offenen Aufgaben."
-            : filter === "done" ? "Noch nichts erledigt." : "Keine Aufgaben."}
+      {groups.length === 0 ? (
+        <div className="card" style={{ textAlign: "center", color: t.muted, padding: "28px 16px", fontSize: 15, borderRadius: 22, marginTop: 14 }}>
+          <div style={{ fontSize: 30, marginBottom: 6 }}>✅</div>
+          {tasks.length === 0 ? "Noch keine Aufgaben. Oben eintippen." : filter === "open" ? "Alles erledigt – nichts offen." : filter === "done" ? "Noch nichts erledigt." : "Keine Aufgaben."}
         </div>
-      ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
-          {visible.map((x) => {
-            const prio = x.priority ? priorityById(x.priority) : null;
-            const who = ctx.userById(x.assigneeId);
-            const creator = ctx.userById(x.addedBy);
-            const overdue = x.due && !x.done && x.due < todayISO();
-            return (
-              <div key={x.id} id={"hl-" + x.id} style={{
-                display: "flex", alignItems: "flex-start", gap: 10, background: t.surface,
-                border: `1px solid ${overdue ? "#E53935" : t.cardBorder}`, boxShadow: t.cardShadow, borderLeft: `4px solid ${prio ? prio.color : t.borderSoft}`,
-                borderRadius: 10, padding: "10px 12px",
-              }}>
-                {/* Label vergrößert die Trefferfläche auf 44px, ohne das Layout zu verschieben */}
-                <label style={{ display: "inline-flex", padding: 12, margin: -12, marginRight: -10, flex: "none", cursor: "pointer" }}>
-                  <input type="checkbox" checked={x.done} onChange={() => toggle(x.id)} aria-label={`„${x.title}" erledigt`}
-                    style={{ width: 20, height: 20, accentColor: t.accent, marginTop: 1, flex: "none" }} />
-                </label>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontWeight: 700, fontSize: 14, color: t.text, textDecoration: x.done ? "line-through" : "none", opacity: x.done ? 0.6 : 1 }}>
-                    {x.title}
+      ) : groups.map(([label, list]) => (
+        <React.Fragment key={label}>
+          <GroupLabel t={t} right={<span style={{ color: label === "Überfällig" ? t.danger : t.faint }}>{list.length}</span>}>
+            <span style={{ color: label === "Überfällig" ? t.danger : undefined }}>{label}</span>
+          </GroupLabel>
+          <div className="card" style={{ borderRadius: 20, overflow: "hidden" }}>
+            {list.map((x, i) => {
+              const p = x.priority ? priorityById(x.priority) : null;
+              const assignee = ctx.userById(x.assigneeId);
+              const overdue = x.due && !x.done && x.due < today;
+              return (
+                <SwipeRow key={x.id} t={t} onRight={() => toggle(x.id)} onLeft={() => remove(x.id)} rightLabel={x.done ? "Offen" : "Erledigt"} leftLabel="Löschen"
+                  rightIcon={x.done ? "refresh" : "check"} style={{ borderTop: i ? `1px solid ${t.borderSoft}` : "none" }}>
+                  <div id={"hl-" + x.id} style={{ display: "flex", alignItems: "center", gap: 4, padding: "0 12px 0 2px", minHeight: 56 }}>
+                    <button onClick={() => toggle(x.id)} aria-label={`„${x.title}" ${x.done ? "wieder öffnen" : "erledigt"}`} style={{ width: 46, height: 50, border: "none", background: "none", cursor: "pointer", display: "grid", placeItems: "center", flex: "none", padding: 0 }}>
+                      <span style={{ width: 25, height: 25, borderRadius: "50%", display: "grid", placeItems: "center", color: "#fff", border: x.done ? "none" : `2px solid ${overdue ? t.danger : p ? p.color : t.faint}`, background: x.done ? "#34C759" : "transparent" }}>
+                        {x.done && <Icon name="check" size={15} stroke={3} />}
+                      </span>
+                    </button>
+                    <button onClick={() => edit(x)} style={{ flex: 1, minWidth: 0, background: "none", border: "none", textAlign: "left", cursor: "pointer", fontFamily: "inherit", color: t.text, padding: "10px 0" }}>
+                      <span style={{ display: "block", fontSize: 16, fontWeight: 550, textDecoration: x.done ? "line-through" : "none", opacity: x.done ? 0.55 : 1, overflowWrap: "anywhere" }}>{x.title}</span>
+                      {x.description && <span style={{ display: "block", fontSize: 13.5, color: t.muted, marginTop: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{x.description}</span>}
+                      {(x.due || p) && (
+                        <span style={{ display: "flex", gap: 10, marginTop: 3, fontSize: 12.5, color: overdue ? t.danger : t.muted, fontWeight: overdue ? 700 : 500 }}>
+                          {x.due && <span>{x.due === today ? "Heute" : x.due === tomorrow ? "Morgen" : dm(x.due)}</span>}
+                          {p && <span style={{ color: t.muted, fontWeight: 500 }}>{p.dot} {p.name}</span>}
+                        </span>
+                      )}
+                    </button>
+                    {assignee && <UserAvatar user={assignee} size={24} title={`Verantwortlich: ${assignee.name}`} />}
+                    {!assignee && ctx.userById(x.addedBy) && <span title={`Eingetragen von ${ctx.userById(x.addedBy).name}`}><Dot color={ctx.userById(x.addedBy).color} size={9} /></span>}
                   </div>
-                  {x.description && <div style={{ fontSize: 12.5, color: t.muted, marginTop: 2 }}>{x.description}</div>}
-                  <div style={{ display: "flex", gap: 10, marginTop: 5, flexWrap: "wrap", fontSize: 11.5, color: t.muted }}>
-                    {x.due && <span style={{ color: overdue ? "#E53935" : t.muted, fontWeight: overdue ? 800 : 600 }}>📅 {fmtDateShort(x.due)}{overdue ? " (überfällig)" : ""}</span>}
-                    {who && <span title="Verantwortlich" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}><Dot color={who.color} size={9} />{who.name}</span>}
-                    {prio && <span>{prio.dot} {prio.name}</span>}
-                    {creator && <span title="Eingetragen von" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>✎ <Dot color={creator.color} size={9} />{creator.name}</span>}
-                  </div>
-                </div>
-                <div style={{ display: "flex", gap: 12, flex: "none" }}>
-                  <button onClick={() => edit(x)} style={iconBtn(t)} title="Bearbeiten" aria-label="Bearbeiten">✏️</button>
-                  <button onClick={() => remove(x.id)} style={iconBtn(t)} title="Löschen" aria-label="Löschen">🗑️</button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
+                </SwipeRow>
+              );
+            })}
+          </div>
+        </React.Fragment>
+      ))}
+      {groups.length > 0 && <div style={{ fontSize: 12.5, color: t.faint, textAlign: "center", marginTop: 10 }}>Wischen: → erledigt · ← löschen · Antippen: bearbeiten</div>}
     </div>
   );
 }
 
-function blankTask(ctx) {
+function blankTask() {
   return { title: "", description: "", assigneeId: "", due: "", priority: "" };
 }
-const iconBtn = (t) => ({
-  background: "none", border: "none", cursor: "pointer", fontSize: 17, borderRadius: 8,
-  minWidth: 44, minHeight: 44, display: "inline-flex", alignItems: "center", justifyContent: "center", padding: 0,
-});
