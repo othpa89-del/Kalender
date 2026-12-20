@@ -7,7 +7,10 @@ import {
   toISODate, parseISODate, addDays, startOfWeek, monthGrid, todayISO, isoWeek,
   timeToMin, minToTime, occTimeLabel, occurrencesInRange, WORK_CATEGORIES, workCategoryOf,
   eventColor, COLOR_LEGEND, appleMapsLink, fmtDuration, priorityById,
+  bdayNext, bdayKind, deadlineStatus, deadlineCat, fmtDateDE,
 } from "./data.js";
+import { bdayLine } from "./Birthdays.jsx";
+import { deadlineTone, deadlineWhen } from "./Deadlines.jsx";
 import {
   EventRow, hexA, UserAvatar, Icon, SectionHead, Segmented, NavGroup, SwipeArea, Pill, Dot,
 } from "./components.jsx";
@@ -448,6 +451,7 @@ export function MonthView({ t, ctx, dateISO, occ, onSelect, onPickDay, onSelectD
                     }}>
                       {!bar && <Dot color={col} size={7} />}
                       {!bar && <span style={{ color: t.muted, fontVariantNumeric: "tabular-nums", flex: "none" }}>{p.ev.start}</span>}
+                      {evIcon(p.ev, ctx) && <span aria-hidden style={{ flex: "none", fontSize: 12 }}>{evIcon(p.ev, ctx)}</span>}
                       <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{p.ev.title || "(ohne Titel)"}</span>
                     </button>
                   );
@@ -476,41 +480,58 @@ export function MonthView({ t, ctx, dateISO, occ, onSelect, onPickDay, onSelectD
       <div className="card" style={{ borderRadius: 22, padding: "4px 0 6px" }}>
         {Array.from({ length: weeks }, (_, w) => {
           const wDays = grid.slice(w * 7, w * 7 + 7);
-          // Mehrtägige Termine als dünne Balken, alle anderen als Punkte
+          // Mehrtägige Termine als Balken mit Icon + Titel, alle anderen als Icons
           const multiRuns = weekRuns(wDays, Object.fromEntries(wDays.map((d) => {
             const iso = toISODate(d); return [iso, (byDay[iso] || []).filter(isMulti)];
           })));
-          const { placed } = placeLanes(multiRuns, 2);
+          const { placed, overflow } = placeLanes(multiRuns, 2);
+          const laneCount = placed.reduce((m, p) => Math.max(m, p.lane + 1), 0);
           return (
-            <div key={w} style={{ display: "grid", gridTemplateColumns: cols, gridTemplateRows: "38px 9px 6px 6px", position: "relative" }}>
+            <div key={w} style={{ display: "grid", gridTemplateColumns: cols, gridTemplateRows: `36px 19px${laneCount ? ` repeat(${laneCount}, 17px)` : ""} 6px`, position: "relative" }}>
               <div style={{ gridRow: "1 / -1", gridColumn: 1, display: "grid", placeItems: "center", fontSize: 10, fontWeight: 650, color: t.faint }}>{isoWeek(toISODate(wDays[0]))}</div>
               {wDays.map((d, i) => {
                 const iso = toISODate(d), inM = d.getMonth() === month, isT = iso === today, sel = iso === dateISO;
-                const dots = (byDay[iso] || []).filter((o) => !isMulti(o));
+                const singles = (byDay[iso] || []).filter((o) => !isMulti(o));
+                const shown = singles.length > 3 ? singles.slice(0, 2) : singles;
+                const more = singles.length - shown.length + (overflow[i] || 0);
                 return (
                   <button key={iso} onClick={() => onSelectDay(iso)} aria-pressed={sel} aria-label={`${d.getDate()}. ${MONTHS[d.getMonth()]}, ${(byDay[iso] || []).length} Termine`} style={{
                     gridRow: "1 / -1", gridColumn: i + 2, background: "none", border: "none", cursor: "pointer", fontFamily: "inherit",
-                    display: "flex", flexDirection: "column", alignItems: "center", padding: "3px 0 0", gap: 2, minWidth: 0,
+                    display: "flex", flexDirection: "column", alignItems: "center", padding: "3px 0 0", gap: 1, minWidth: 0,
                   }}>
                     <span style={{
-                      width: 32, height: 32, borderRadius: "50%", display: "grid", placeItems: "center", fontSize: 16,
+                      width: 32, height: 32, borderRadius: "50%", display: "grid", placeItems: "center", fontSize: 16, flex: "none",
                       fontWeight: isT || sel ? 750 : 550,
                       background: sel ? (isT ? t.accent : t.segOn) : "transparent",
                       boxShadow: sel && !isT ? `inset 0 1px 0 ${t.glassHi}, 0 2px 8px rgba(0,0,0,.15)` : "none",
                       color: sel && isT ? "#fff" : isT ? t.accentText : !inM ? t.faint : i >= 5 ? t.weekend : t.text, opacity: inM ? 1 : 0.55,
                     }}>{d.getDate()}</span>
-                    <span style={{ display: "flex", gap: 2.5, height: 6 }}>
-                      {dots.slice(0, 3).map((o, k) => <span key={k} style={{ width: 5.5, height: 5.5, borderRadius: "50%", background: eventColor(o, t), opacity: inM ? 1 : 0.5 }} />)}
+                    <span style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 0, height: 18, width: "100%", overflow: "hidden", opacity: inM ? 1 : 0.5 }}>
+                      {shown.map((o, k) => {
+                        const ic = evIcon(o, ctx);
+                        return ic
+                          ? <span key={k} aria-hidden style={{ fontSize: shown.length > 2 ? 11.5 : 13, lineHeight: "18px", flex: "none", letterSpacing: 0 }}>{ic}</span>
+                          : <span key={k} style={{ width: 6, height: 6, margin: "0 2px", borderRadius: "50%", background: eventColor(o, t), flex: "none" }} />;
+                      })}
+                      {more > 0 && <span style={{ fontSize: 9.5, fontWeight: 750, color: t.muted, flex: "none", marginLeft: 1 }}>+{more}</span>}
                     </span>
                   </button>
                 );
               })}
-              {placed.map((p, i) => (
-                <span key={i} style={{
-                  gridColumn: `${p.startIdx + 2} / span ${p.span}`, gridRow: p.lane + 3, alignSelf: "center",
-                  height: 4, borderRadius: 2, margin: "0 4px", background: eventColor(p.ev, t), pointerEvents: "none", opacity: 0.9,
-                }} />
-              ))}
+              {placed.map((p, i) => {
+                const col = eventColor(p.ev, t), sb = softBlock(col, t), ic = evIcon(p.ev, ctx);
+                return (
+                  <span key={i} aria-hidden style={{
+                    gridColumn: `${p.startIdx + 2} / span ${p.span}`, gridRow: p.lane + 3, alignSelf: "center", height: 15, minWidth: 0,
+                    borderRadius: 5, margin: "0 2px", background: sb.bg, color: sb.ink, borderLeft: `2.5px solid ${sb.stripe}`,
+                    pointerEvents: "none", zIndex: 1, display: "flex", alignItems: "center", gap: 2, padding: "0 3px",
+                    fontSize: 10, fontWeight: 650, lineHeight: "15px", whiteSpace: "nowrap", overflow: "hidden",
+                  }}>
+                    {ic && <span style={{ fontSize: 10.5, flex: "none" }}>{ic}</span>}
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>{p.ev.title || ""}</span>
+                  </span>
+                );
+              })}
             </div>
           );
         })}
@@ -553,7 +574,7 @@ function countdown(ms) {
   return d === 1 ? "1 Tag" : `${d} Tagen`;
 }
 
-export function TodayView({ t, ctx, events, tasks, setTasks, gossip = [], shoppingOpen = 0, onSelect, onOpenList, onPickDay, wide }) {
+export function TodayView({ t, ctx, events, tasks, setTasks, gossip = [], shoppingOpen = 0, deadlines = [], bdays = [], onSelect, onOpenList, onPickDay, wide }) {
   const [now, setNow] = React.useState(() => new Date());
   React.useEffect(() => { const iv = setInterval(() => setNow(new Date()), 30000); return () => clearInterval(iv); }, []);
   const today = todayISO();
@@ -594,7 +615,24 @@ export function TodayView({ t, ctx, events, tasks, setTasks, gossip = [], shoppi
     ...gossip.map((x) => ({ kind: "gossip", item: x, ts: x.createdAt, title: x.title, who: x.addedBy, icon: "🍵", label: "Gossip" })),
   ].filter((r) => r.ts && r.ts >= cutoff && r.who !== ctx.activeUserId).sort((a, b) => b.ts - a.ts).slice(0, 5);
 
-  function toggleTask(id) { setTasks(tasks.map((x) => (x.id === id ? { ...x, done: !x.done } : x))); }
+  // Demnächst: Geburtstage im Vorlauf + Fristen, um die man sich kümmern muss
+  const upcoming = [
+    ...bdays.map((b) => ({ b, nx: bdayNext(b, today) })).filter((r) => r.nx.days <= (r.b.lead ?? 7)).map(({ b, nx }) => ({
+      key: "b" + b.id, sort: nx.days, icon: bdayKind(b.kind).icon, hot: nx.days === 0,
+      title: b.name + (nx.days === 0 ? " 🎉" : ""), sub: bdayLine(b, nx), color: nx.days === 0 ? "#D6336C" : t.accentText,
+      extra: b.ideas ? "🎁" : "", open: () => onOpenList("birthdays", b.id),
+    })),
+    ...deadlines.map((x) => ({ x, st: deadlineStatus(x, today) })).filter((r) => r.st.level !== "ok").map(({ x, st }) => ({
+      key: "d" + x.id, sort: st.days, icon: deadlineCat(x.cat).icon, hot: st.level === "expired",
+      title: x.title, sub: `${fmtDateDE(x.date)} · ${deadlineWhen(x, st)}`, color: deadlineTone(st, t).color,
+      open: () => onOpenList("deadlines", x.id),
+    })),
+  ].sort((a, b) => a.sort - b.sort);
+
+  function toggleTask(id) {
+    if (ctx.toggleTask) ctx.toggleTask(id);
+    else setTasks(tasks.map((x) => (x.id === id ? { ...x, done: !x.done, doneAt: !x.done ? Date.now() : null } : x)));
+  }
 
   const hero = next && (() => {
     const ev = next.o, col = eventColor(ev, t);
@@ -670,6 +708,35 @@ export function TodayView({ t, ctx, events, tasks, setTasks, gossip = [], shoppi
         </div>
       )}
       {listsCard}
+      {upcoming.length > 0 && (
+        <>
+          <SectionHead t={t} title="Demnächst" count={upcoming.length} />
+          <div className="card" style={{ borderRadius: 20, overflow: "hidden", marginBottom: 8 }}>
+            {upcoming.slice(0, 4).map((r, i) => (
+              <button key={r.key} onClick={r.open} style={{
+                display: "flex", alignItems: "center", gap: 12, width: "100%", textAlign: "left", border: "none",
+                background: r.hot ? hexA(r.color, 0.07) : "none", borderTop: i ? `1px solid ${t.borderSoft}` : "none",
+                padding: "10px 14px", cursor: "pointer", fontFamily: "inherit", color: t.text,
+              }}>
+                <span aria-hidden style={{ fontSize: 21, flex: "none", width: 26, textAlign: "center" }}>{r.icon}</span>
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  <span style={{ display: "block", fontSize: 15.5, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.title}</span>
+                  <span style={{ display: "block", fontSize: 12.5, color: r.color, fontWeight: 650 }}>{r.sub}</span>
+                </span>
+                {r.extra && <span title="Geschenkideen" style={{ fontSize: 15, flex: "none" }}>{r.extra}</span>}
+                <Icon name="chevronRight" size={17} style={{ color: t.faint }} />
+              </button>
+            ))}
+          </div>
+          {upcoming.length > 4 && (
+            <div style={{ display: "flex", gap: 14, fontSize: 13.5, color: t.muted, margin: "2px 6px 8px", alignItems: "center", flexWrap: "wrap" }}>
+              + {upcoming.length - 4} weitere:
+              <button onClick={() => onOpenList("deadlines")} style={{ background: "none", border: "none", padding: "6px 0", color: t.accentText, fontWeight: 650, fontSize: 13.5, fontFamily: "inherit", cursor: "pointer" }}>Fristen</button>
+              <button onClick={() => onOpenList("birthdays")} style={{ background: "none", border: "none", padding: "6px 0", color: t.accentText, fontWeight: 650, fontSize: 13.5, fontFamily: "inherit", cursor: "pointer" }}>Geburtstage</button>
+            </div>
+          )}
+        </>
+      )}
       {due.length > 0 && (
         <>
           <SectionHead t={t} title="Fällige Aufgaben" count={due.length} action="Alle" onAction={() => onOpenList("tasks")} />
@@ -685,8 +752,9 @@ export function TodayView({ t, ctx, events, tasks, setTasks, gossip = [], shoppi
                   }}><span style={{ width: 24, height: 24, borderRadius: "50%", border: `2px solid ${overdue ? t.danger : t.faint}` }} /></button>
                   <span style={{ flex: 1, minWidth: 0 }}>
                     <span style={{ display: "block", fontSize: 15.5, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{x.title}</span>
-                    <span style={{ fontSize: 12.5, color: overdue ? t.danger : t.muted, fontWeight: overdue ? 700 : 500 }}>
+                    <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12.5, color: overdue ? t.danger : t.muted, fontWeight: overdue ? 700 : 500 }}>
                       {overdue ? `überfällig seit ${dm(x.due)}` : x.due === today ? "heute fällig" : "morgen fällig"}
+                      {x.repeat && <span style={{ display: "inline-flex", color: t.accentText }} title="wiederkehrend"><Icon name="repeat" size={12} stroke={2.4} /></span>}
                     </span>
                   </span>
                   {who && <UserAvatar user={who} size={22} title={`Verantwortlich: ${who.name}`} />}

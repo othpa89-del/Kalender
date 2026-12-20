@@ -734,3 +734,193 @@ export function parseQuickEvent(text, baseISO = todayISO()) {
   const title = s.replace(/\s+(am|um|von)\s*$/i, " ").replace(/\s{2,}/g, " ").replace(/\s+([,;])/g, "$1").trim().replace(/[,;]$/, "").trim();
   return { title, date, start, end };
 }
+
+// =====================================================================
+//  Organisation: wiederkehrende Aufgaben · Fristen · Geburtstage
+// =====================================================================
+// Perioden-Codes: Zahl + Einheit (d Tag · w Woche · m Monat · y Jahr)
+function parsePeriod(code) {
+  const m = /^(\d+)([dwmy])$/.exec(code || "");
+  return m ? { n: Number(m[1]), u: m[2] } : null;
+}
+function daysInMonth(y, m) { return new Date(y, m + 1, 0).getDate(); }
+// Datum + Periode. Monate/Jahre: Tag am Monatsende kappen (31.1. -> 28.2.),
+// anchorDay hält den ursprünglichen Tag (28.2. -> 31.3.).
+export function addPeriod(iso, code, times = 1, anchorDay) {
+  const p = parsePeriod(code);
+  if (!p || !iso) return iso;
+  const d = parseISODate(iso);
+  if (p.u === "d" || p.u === "w") return toISODate(addDays(d, p.n * times * (p.u === "w" ? 7 : 1)));
+  const months = p.n * times * (p.u === "y" ? 12 : 1);
+  const total = d.getFullYear() * 12 + d.getMonth() + months;
+  const y = Math.floor(total / 12), m = total % 12;
+  return toISODate(new Date(y, m, Math.min(anchorDay || d.getDate(), daysInMonth(y, m))));
+}
+export function daysBetween(fromISO, toISO) {
+  return Math.round((parseISODate(toISO) - parseISODate(fromISO)) / 86400000);
+}
+
+// ---- wiederkehrende Aufgaben ----
+export const TASK_REPEATS = [
+  { id: "", label: "Einmalig" },
+  { id: "1d", label: "Täglich" },
+  { id: "1w", label: "Wöchentlich" },
+  { id: "2w", label: "Alle 2 Wochen" },
+  { id: "1m", label: "Monatlich" },
+  { id: "3m", label: "Alle 3 Monate" },
+  { id: "6m", label: "Halbjährlich" },
+  { id: "1y", label: "Jährlich" },
+];
+export const repeatLabel = (id) => (TASK_REPEATS.find((r) => r.id === id) || {}).label || "";
+// Nächste Fälligkeit nach dem Erledigen: vom bisherigen Termin aus weiter,
+// bis sie nach heute liegt (überfällige Monatsaufgabe springt nicht 3× nach).
+export function nextTaskDue(task, today = todayISO()) {
+  const base = task.due || today;
+  const anchor = task.repeatDay || parseISODate(base).getDate();
+  let k = 1, d = addPeriod(base, task.repeat, 1, anchor);
+  while (d <= today && k < 2000) d = addPeriod(base, task.repeat, ++k, anchor);
+  return d;
+}
+// Erledigen/Öffnen einer Aufgabe. Wiederkehrend: bleibt offen, Fälligkeit
+// rückt weiter, „zuletzt erledigt" wird vermerkt.
+export function toggleTaskState(task, userId, today = todayISO()) {
+  if (task.repeat && !task.done) {
+    return {
+      ...task, due: nextTaskDue(task, today),
+      repeatDay: task.repeatDay || parseISODate(task.due || today).getDate(),
+      lastDoneAt: Date.now(), lastDoneBy: userId || "",
+    };
+  }
+  return { ...task, done: !task.done, doneAt: !task.done ? Date.now() : null };
+}
+
+// ---- relative Zeitangaben ----
+export function relDays(days) {
+  const a = Math.abs(days);
+  if (days === 0) return "heute";
+  if (days === 1) return "morgen";
+  if (days === -1) return "gestern";
+  let txt;
+  if (a < 14) txt = `${a} Tagen`;
+  else if (a < 60) txt = `${Math.round(a / 7)} Wochen`;
+  else if (a < 730) txt = `${Math.round(a / 30.44)} Monaten`;
+  else txt = `${Math.floor(a / 365.25)} Jahren`;
+  return days > 0 ? `in ${txt}` : `vor ${txt}`;
+}
+export function fmtDateDE(iso, withYear = true) {
+  if (!iso) return "";
+  const d = parseISODate(iso);
+  return `${d.getDate()}.${d.getMonth() + 1}.${withYear ? d.getFullYear() : ""}`;
+}
+
+// ---- Fristen (Ablaufdaten) ----
+export const DEADLINE_CATS = [
+  { id: "id", icon: "🪪", name: "Ausweis & Pass" },
+  { id: "car", icon: "🚗", name: "Fahrzeug" },
+  { id: "ins", icon: "🛡️", name: "Versicherung" },
+  { id: "lic", icon: "✈️", name: "Lizenz & Medical" },
+  { id: "contract", icon: "📄", name: "Vertrag & Abo" },
+  { id: "home", icon: "🏠", name: "Haushalt" },
+  { id: "other", icon: "📌", name: "Sonstiges" },
+];
+export const deadlineCat = (id) => DEADLINE_CATS.find((c) => c.id === id) || DEADLINE_CATS[DEADLINE_CATS.length - 1];
+export const DEADLINE_LEADS = [
+  { id: "2w", label: "2 Wochen vorher" },
+  { id: "1m", label: "1 Monat vorher" },
+  { id: "2m", label: "2 Monate vorher" },
+  { id: "3m", label: "3 Monate vorher" },
+  { id: "6m", label: "6 Monate vorher" },
+];
+export const DEADLINE_CYCLES = [
+  { id: "", label: "keine feste Dauer" },
+  { id: "1y", label: "1 Jahr" },
+  { id: "2y", label: "2 Jahre" },
+  { id: "3y", label: "3 Jahre" },
+  { id: "5y", label: "5 Jahre" },
+  { id: "10y", label: "10 Jahre" },
+  { id: "15y", label: "15 Jahre" },
+];
+// Vorlagen – Dauer/Vorlauf sind Vorschläge und im Formular änderbar.
+export const DEADLINE_TEMPLATES = [
+  { title: "Reisepass", cat: "id", cycle: "10y", lead: "6m" },
+  { title: "Personalausweis", cat: "id", cycle: "10y", lead: "3m" },
+  { title: "Führerschein", cat: "id", cycle: "15y", lead: "3m" },
+  { title: "Pickerl (§57a)", cat: "car", cycle: "1y", lead: "1m" },
+  { title: "Vignette", cat: "car", cycle: "1y", lead: "2w" },
+  { title: "Kfz-Versicherung", cat: "ins", cycle: "1y", lead: "2m" },
+  { title: "Medical", cat: "lic", cycle: "1y", lead: "2m" },
+  { title: "Thermenwartung", cat: "home", cycle: "1y", lead: "1m" },
+  { title: "Handyvertrag", cat: "contract", cycle: "", lead: "2m" },
+];
+// Status: expired | soon (≤ 30 Tage) | lead (im Vorlauf) | ok
+export function deadlineStatus(x, today = todayISO()) {
+  if (!x || !x.date) return { level: "ok", days: null };
+  const days = daysBetween(today, x.date);
+  if (days < 0) return { level: "expired", days };
+  if (days <= 30) return { level: "soon", days };
+  if (today >= addPeriod(x.date, x.lead || "3m", -1)) return { level: "lead", days };
+  return { level: "ok", days };
+}
+
+// ---- Geburtstage & Jahrestage ----
+export const BDAY_KINDS = [
+  { id: "bday", icon: "🎂", name: "Geburtstag" },
+  { id: "wedding", icon: "💍", name: "Hochzeitstag" },
+  { id: "anniv", icon: "❤️", name: "Jahrestag" },
+  { id: "nameday", icon: "😇", name: "Namenstag" },
+  { id: "memorial", icon: "🕯️", name: "Gedenktag" },
+  { id: "other", icon: "🎉", name: "Sonstiges" },
+];
+export const bdayKind = (id) => BDAY_KINDS.find((k) => k.id === id) || BDAY_KINDS[0];
+export const BDAY_LEADS = [
+  { id: 0, label: "Am Tag selbst" },
+  { id: 1, label: "1 Tag vorher" },
+  { id: 3, label: "3 Tage vorher" },
+  { id: 7, label: "1 Woche vorher" },
+  { id: 14, label: "2 Wochen vorher" },
+  { id: 30, label: "1 Monat vorher" },
+];
+const isLeap = (y) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+// Datum des Jahrestags in einem bestimmten Jahr (29.2. -> 28.2. in Nicht-Schaltjahren)
+export function bdayDateIn(b, year) {
+  const [m, d] = String(b.date || "01-01").split("-").map(Number);
+  const day = m === 2 && d === 29 && !isLeap(year) ? 28 : d;
+  return `${year}-${pad2(m)}-${pad2(day)}`;
+}
+// nächstes Vorkommen ab heute (heute zählt), mit Jahrzahl/Alter
+export function bdayNext(b, today = todayISO()) {
+  const y = Number(today.slice(0, 4));
+  let date = bdayDateIn(b, y), year = y;
+  if (date < today) { year = y + 1; date = bdayDateIn(b, year); }
+  const n = b.year ? year - Number(b.year) : null;
+  return { date, year, days: daysBetween(today, date), n: n != null && n >= 0 ? n : null };
+}
+// Beschriftung der Zahl: „wird 42" · „10. Hochzeitstag" · „10 Jahre"
+export function bdayNumLabel(b, n, future = true) {
+  if (n == null) return "";
+  if (b.kind === "bday" || !b.kind) return future ? `wird ${n}` : `${n} Jahre`;
+  if (b.kind === "wedding") return `${n}. Hochzeitstag`;
+  if (b.kind === "nameday") return "";
+  return `${n} ${n === 1 ? "Jahr" : "Jahre"}`;
+}
+// Geburtstage als virtuelle Ganztags-Termine (nur Anzeige im Kalender)
+export function birthdayEvents(bdays, fromISO, toISO) {
+  const out = [];
+  if (!bdays || !bdays.length) return out;
+  const y0 = Number(fromISO.slice(0, 4)), y1 = Number(toISO.slice(0, 4));
+  for (const b of bdays) {
+    const k = bdayKind(b.kind);
+    for (let y = y0; y <= y1; y++) {
+      const date = bdayDateIn(b, y);
+      if (date < fromISO || date > toISO) continue;
+      const n = b.year ? y - Number(b.year) : null;
+      out.push({
+        id: `bday_${b.id}_${y}`, _bday: b.id, title: `${b.name}${n != null && n >= 0 && b.kind !== "nameday" ? ` (${n})` : ""}`,
+        icon: k.icon, allDay: true, date, endDate: date, start: "00:00", end: "23:59",
+        areaId: "a_privat", creatorId: b.addedBy || "", typeId: "", priority: "", participants: [],
+        recurrence: { freq: "none", interval: 1 }, locked: false,
+      });
+    }
+  }
+  return out;
+}

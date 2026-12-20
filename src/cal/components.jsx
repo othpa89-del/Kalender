@@ -97,7 +97,9 @@ export function Pill({ t, children, onClick, active, style, label, accent }) {
       display: "inline-flex", alignItems: "center", gap: 6, minHeight: 40, padding: "0 14px", borderRadius: 999,
       fontFamily: "inherit", fontSize: 14.5, fontWeight: 650, cursor: "pointer", whiteSpace: "nowrap", flex: "none",
       color: accent ? "#fff" : t.text,
-      ...(accent ? accentFill : active ? { background: t.segOn, boxShadow: `inset 0 1px 0 ${t.glassHi}, 0 2px 10px rgba(0,0,0,.15)` } : {}),
+      ...(accent ? accentFill : active ? (t.mode === "dark"
+        ? { background: t.segOn, boxShadow: `inset 0 1px 0 ${t.glassHi}, 0 2px 10px rgba(0,0,0,.15)` }
+        : { background: "rgba(61,107,255,.13)", color: t.accentText, borderColor: "rgba(61,107,255,.42)", boxShadow: "inset 0 0 0 1px rgba(61,107,255,.42)" }) : {}),
       ...(style || {}),
     }}>{children}</button>
   );
@@ -321,8 +323,8 @@ export function SelectRow({ t, icon, iconBg, label, value, options, onChange, la
   );
 }
 // Datums-/Zeit-Pille: formatierter Text, darüber ein unsichtbares natives Feld.
-export function DTPill({ t, type, value, onChange, min, invalid, label }) {
-  let text = value || "–";
+export function DTPill({ t, type, value, onChange, min, invalid, label, placeholder }) {
+  let text = value || placeholder || "–";
   if (type === "date" && value) {
     const d = parseISODate(value);
     text = `${WEEKDAYS[(d.getDay() + 6) % 7]} ${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")}.${d.getFullYear()}`;
@@ -330,7 +332,7 @@ export function DTPill({ t, type, value, onChange, min, invalid, label }) {
   return (
     <span style={{
       position: "relative", display: "inline-flex", alignItems: "center", padding: "7px 11px", borderRadius: 11,
-      background: t.surface2, border: `1px solid ${invalid ? t.danger : t.border}`, color: invalid ? t.danger : t.text,
+      background: t.surface2, border: `1px solid ${invalid ? t.danger : t.border}`, color: invalid ? t.danger : value ? t.text : t.accentText,
       fontSize: 15.5, fontWeight: 600, whiteSpace: "nowrap", flex: "none", fontVariantNumeric: "tabular-nums",
     }}>
       {text}

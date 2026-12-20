@@ -134,7 +134,7 @@ function Root() {
   }, [session]);
 
   if (session === undefined) {
-    return <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, sans-serif', color: "rgba(235,240,255,.6)", background: "#060B18" }}>Lädt …</div>;
+    return <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, sans-serif', color: "rgba(15,27,48,.5)", background: "#EEF2F8" }}>Lädt …</div>;
   }
   if (recovery) return <Login supabase={supabase} recovery notice={authNotice} onDone={() => setRecovery(false)} />;
   if (!session) return <Login supabase={supabase} notice={authNotice} />;

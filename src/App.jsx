@@ -1,8 +1,9 @@
 // ===========================================================================
 //  App.jsx – Familien- & Business-Kalender
 //  Daten liegen pro Konto in window.storage (Supabase, Echtzeit-Sync).
-//  Oberfläche: vier Tabs (Heute · Kalender · Arbeit · Listen) im Glass-Look,
-//  am iPhone mit schwebender Tab-Leiste unten, am iPad oben.
+//  Oberfläche: Tabs (Heute · Kalender · [Arbeit] · Einkauf · Listen) im hellen
+//  Glass-Look, am iPhone mit schwebender Tab-Leiste unten, am iPad oben.
+//  Listen: Aufgaben (auch wiederkehrend) · Fristen · Geburtstage · Notizen · Gossip.
 // ===========================================================================
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import {
@@ -10,6 +11,7 @@ import {
   PRIORITIES, theme, uid, local, WEEKDAYS, WEEKDAYS_LONG,
   todayISO, toISODate, parseISODate, addDays, startOfWeek, monthGrid, isoWeek,
   MONTHS, occurrencesInRange, buildICS, downloadFile, timeToMin, minToTime,
+  toggleTaskState, birthdayEvents, deadlineStatus, deadlineCat, bdayNext, bdayKind, fmtDateDE,
 } from "./cal/data.js";
 import {
   Toast, Btn, useScrollLock, Icon, AppLogo, CircleBtn, accentFill, LargeTitle, Segmented, NavGroup, Modal,
@@ -23,6 +25,8 @@ import { Shopping } from "./cal/Shopping.jsx";
 import { NiceToKnow } from "./cal/NiceToKnow.jsx";
 import { Gossip } from "./cal/Gossip.jsx";
 import { RosterImport } from "./cal/RosterImport.jsx";
+import { Deadlines } from "./cal/Deadlines.jsx";
+import { Birthdays, BirthdaySheet } from "./cal/Birthdays.jsx";
 
 // ---- persistente Schlüssel ----------------------------------------------
 // Konfiguration als einzelne Blobs (selten/parallel kaum bearbeitet):
@@ -32,7 +36,8 @@ const K_USERS = "cal_users", K_AREAS = "cal_areas", K_TYPES = "cal_types",
 // Mehrgeräte-Sync: gleichzeitige Änderungen an verschiedenen Einträgen
 // überschreiben sich NICHT gegenseitig (kein Last-Write-Wins auf der Gesamtliste).
 const P_EVENT = "cal_event:", P_TASK = "cal_task:", P_SHOP = "cal_shop:", P_NOTE = "cal_note:", P_GOSSIP = "cal_gossip:",
-  P_SHOPFAV = "cal_shopfav:", P_SHOPSTORE = "cal_shopstore:", P_SHOPWORD = "cal_shopword:";
+  P_SHOPFAV = "cal_shopfav:", P_SHOPSTORE = "cal_shopstore:", P_SHOPWORD = "cal_shopword:",
+  P_DEADLINE = "cal_deadline:", P_BDAY = "cal_bday:";
 // Legacy-Blobs (frühere Versionen) – werden einmalig migriert:
 const K_EVENTS_LEGACY = "cal_events", K_TASKS_LEGACY = "cal_tasks";
 
@@ -105,7 +110,7 @@ const TABS = [
   { id: "einkauf", label: "Einkauf", icon: "cart" },
   { id: "listen", label: "Listen", icon: "list" },
 ];
-const LIST_MODES = ["tasks", "notes", "gossip"];
+const LIST_MODES = ["tasks", "deadlines", "birthdays", "notes", "gossip"];
 const CAL_MODES = [
   { id: "day", label: "Tag" }, { id: "3day", label: "3 Tage" }, { id: "week", label: "Woche" }, { id: "month", label: "Monat" },
 ];
@@ -123,18 +128,19 @@ export default function App({ onSignOut }) {
   const [shopFav, setShopFav] = useState([]);
   const [shopStore, setShopStore] = useState([]);
   const [shopWord, setShopWord] = useState([]);
+  const [deadlines, setDeadlines] = useState([]);
+  const [bdays, setBdays] = useState([]);
   const [settings, setSettings] = useState({ activeUserId: "u_patrick" });
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState(false);
 
   // ---- gerätebezogen (nicht synchronisiert) ----
-  const [themePref, setThemePrefRaw] = useState(() => local.get("theme") || "auto"); // auto | light | dark
-  const sysDark = useMedia("(prefers-color-scheme: dark)");
   const wide = useMedia("(min-width: 768px) and (min-height: 600px)");
+  const roomy = useMedia("(min-width: 1040px)"); // iPad quer: Platz für den Schriftzug
   const [localUser, setLocalUser] = useState(() => local.get("user"));
   const [tab, setTab] = useState("heute");
-  const [calModeRaw, setCalModeRaw] = useState(() => local.get("calMode"));
-  const calMode = calModeRaw || (wide ? "week" : "3day");
+  // Kalender startet immer in der Monatsansicht (Wechsel gilt bis zum nächsten Start)
+  const [calMode, setCalMode] = useState("month");
   const [listMode, setListModeRaw] = useState(() => { const m = local.get("listMode"); return LIST_MODES.includes(m) ? m : "tasks"; });
   const [workMode, setWorkModeRaw] = useState(() => local.get("workMode") || (wide ? "week" : "list"));
   const [cursor, setCursor] = useState(todayISO());
@@ -150,6 +156,7 @@ export default function App({ onSignOut }) {
   const [adminOpen, setAdminOpen] = useState(false);
   const [rosterOpen, setRosterOpen] = useState(false);
   const [highlightId, setHighlightId] = useState(null);
+  const [bdayOpen, setBdayOpen] = useState(null); // Geburtstag aus dem Kalender geöffnet
   const [confirmDel, setConfirmDel] = useState(null);
   const [toast, setToast] = useState(null);
   const toastTimer = useRef(null);
@@ -168,12 +175,14 @@ export default function App({ onSignOut }) {
   const shopFavRef = useRef([]);
   const shopStoreRef = useRef([]);
   const shopWordRef = useRef([]);
+  const deadlinesRef = useRef([]);
+  const bdaysRef = useRef([]);
   const notifyReadyRef = useRef(false);
   const activeUserIdRef = useRef(null);
   const usersRef = useRef([]);
   const fileInputRef = useRef(null);
 
-  const mode = themePref === "auto" ? (sysDark ? "dark" : "light") : themePref;
+  const mode = "light"; // immer hell (Wunsch: kein automatischer Dunkelmodus)
   const t = theme(mode);
   // Wer bin ich? Pro Gerät gespeichert – sonst schaltet ein Wechsel auf einem
   // Gerät alle anderen mit um (früher in den synchronisierten Einstellungen).
@@ -183,8 +192,6 @@ export default function App({ onSignOut }) {
   activeUserIdRef.current = activeUserId;
   usersRef.current = users;
 
-  const setThemePref = (v) => { local.set("theme", v); setThemePrefRaw(v); };
-  const setCalMode = (v) => { local.set("calMode", v); setCalModeRaw(v); };
   const setListMode = (v) => { local.set("listMode", v); setListModeRaw(v); };
   const setWorkMode = (v) => { local.set("workMode", v); setWorkModeRaw(v); };
   const chooseUser = (id) => { local.set("user", id); setLocalUser(id); };
@@ -280,7 +287,9 @@ export default function App({ onSignOut }) {
       let fv = await loadCollection(P_SHOPFAV);
       let stores = await loadCollection(P_SHOPSTORE);
       const words = await loadCollection(P_SHOPWORD);
-      if ([ev, tk, sh, nt, go, fv, stores, words].some((x) => x === null)) {
+      const dls = await loadCollection(P_DEADLINE);
+      const bds = await loadCollection(P_BDAY);
+      if ([ev, tk, sh, nt, go, fv, stores, words, dls, bds].some((x) => x === null)) {
         if (!on) return;
         setLoadError(true);
         return;
@@ -345,6 +354,8 @@ export default function App({ onSignOut }) {
       shopFavRef.current = fv; setShopFav(fv);
       shopStoreRef.current = stores; setShopStore(stores);
       shopWordRef.current = words; setShopWord(words);
+      deadlinesRef.current = dls; setDeadlines(dls);
+      bdaysRef.current = bds; setBdays(bds);
       if (Object.keys(stEff).length) setSettings((s) => ({ ...s, ...stEff }));
       setLoaded(true);
       notifyReadyRef.current = true;
@@ -369,7 +380,9 @@ export default function App({ onSignOut }) {
       const fv = await loadCollection(P_SHOPFAV);
       const stores = await loadCollection(P_SHOPSTORE);
       const words = await loadCollection(P_SHOPWORD);
-      if ([ev, tk, sh, nt, go, fv, stores, words].some((x) => x === null)) return;
+      const dls = await loadCollection(P_DEADLINE);
+      const bds = await loadCollection(P_BDAY);
+      if ([ev, tk, sh, nt, go, fv, stores, words, dls, bds].some((x) => x === null)) return;
       if (u && u.length) setUsers(u);
       if (a && a.length) setAreas(a);
       if (ty && ty.length) setTypes(ty);
@@ -386,6 +399,8 @@ export default function App({ onSignOut }) {
       shopFavRef.current = fv; setShopFav(fv);
       shopStoreRef.current = stores; setShopStore(stores);
       shopWordRef.current = words; setShopWord(words);
+      deadlinesRef.current = dls; setDeadlines(dls);
+      bdaysRef.current = bds; setBdays(bds);
       if (st) setSettings((s) => ({ ...s, ...st }));
     };
     window.addEventListener("ctc:remote", h);
@@ -405,6 +420,8 @@ export default function App({ onSignOut }) {
     shopFav: (next) => { persistDiff(P_SHOPFAV, shopFavRef.current, next); shopFavRef.current = next; setShopFav(next); },
     shopStore: (next) => { persistDiff(P_SHOPSTORE, shopStoreRef.current, next); shopStoreRef.current = next; setShopStore(next); },
     shopWord: (next) => { persistDiff(P_SHOPWORD, shopWordRef.current, next); shopWordRef.current = next; setShopWord(next); },
+    deadlines: (next) => { persistDiff(P_DEADLINE, deadlinesRef.current, next); deadlinesRef.current = next; setDeadlines(next); },
+    bdays: (next) => { persistDiff(P_BDAY, bdaysRef.current, next); bdaysRef.current = next; setBdays(next); },
     settings: (next) => { setSettings(next); saveJSON(K_SETTINGS, next); },
   };
   // Einkauf: Funktions-Updater auf dem jeweils neuesten Stand (mehrere Artikel
@@ -419,6 +436,8 @@ export default function App({ onSignOut }) {
     note:     [notesRef, persist.notes, "Notiz"],
     gossip:   [gossipRef, persist.gossip, "Gossip-Eintrag"],
     shopping: [shoppingRef, persist.shopping, "Artikel"],
+    deadline: [deadlinesRef, persist.deadlines, "Frist"],
+    bday:     [bdaysRef, persist.bdays, "Eintrag"],
   };
   function deleteManyWithUndo(kind, itemsToRemove, msg) {
     const entry = DEL_KINDS[kind]; if (!entry || !itemsToRemove.length) return;
@@ -451,8 +470,21 @@ export default function App({ onSignOut }) {
     return isAdmin || ev.creatorId === activeUserId;
   }
 
+  // Aufgabe erledigen/öffnen (Liste und Heute). Wiederkehrend: rückt weiter,
+  // mit „Rückgängig".
+  function toggleTask(id) {
+    const cur = tasksRef.current.find((x) => x.id === id); if (!cur) return;
+    const next = toggleTaskState(cur, activeUserId);
+    persist.tasks(tasksRef.current.map((x) => (x.id === id ? next : x)));
+    if (cur.repeat && !cur.done) {
+      const d = parseISODate(next.due);
+      showUndo(`Erledigt · wieder ${WEEKDAYS[(d.getDay() + 6) % 7]} ${dm(next.due)}`,
+        () => persist.tasks(tasksRef.current.map((x) => (x.id === id ? cur : x))));
+    }
+  }
+
   const ctx = {
-    users, areas, types, events, wide,
+    users, areas, types, events, wide, toggleTask,
     activeUserId,
     quickTemplates: QUICK_TEMPLATES,
     typeById, areaById, userById, flash, deleteWithUndo, deleteManyWithUndo, showUndo, highlightId,
@@ -489,7 +521,10 @@ export default function App({ onSignOut }) {
     if (calMode === "day") { const ws = startOfWeek(c); return [toISODate(ws), toISODate(addDays(ws, 6))]; } // Wochenleiste zeigt Punkte
     return [calDays[0], calDays[calDays.length - 1]];
   }, [calMode, cursor, calDays]);
-  const occ = useMemo(() => occurrencesInRange(filteredEvents, range[0], range[1]), [filteredEvents, range]);
+  // Geburtstage als Ganztags-Einträge (nur Anzeige, ohne aktive Filter)
+  const occ = useMemo(() => occurrencesInRange(
+    activeFilterCount ? filteredEvents : [...filteredEvents, ...birthdayEvents(bdays, range[0], range[1])], range[0], range[1],
+  ), [filteredEvents, range, bdays, activeFilterCount]);
 
   // ---------- Erinnerungen (solange App geöffnet) ----------
   const notified = useRef(new Set());
@@ -516,6 +551,37 @@ export default function App({ onSignOut }) {
     tick();
     return () => clearInterval(iv);
   }, [events, typeById]);
+
+  // ---------- Geburtstage & Fristen: Hinweis (einmal je Gerät und Stufe) ----------
+  useEffect(() => {
+    if (!loaded || !("Notification" in window)) return;
+    const check = () => {
+      if (Notification.permission !== "granted") return;
+      const today = todayISO();
+      const once = (key, title, body) => {
+        if (local.get("ntf_" + key)) return;
+        local.set("ntf_" + key, "1");
+        try { new Notification(title, { body, tag: key }); } catch {}
+      };
+      for (const b of bdaysRef.current) {
+        const nx = bdayNext(b, today), k = bdayKind(b.kind);
+        if (nx.days === 0) once(`b_${b.id}_${nx.date}_0`, `${k.icon} Heute: ${b.name}`, k.name);
+        else if (nx.days <= (b.lead ?? 7)) {
+          once(`b_${b.id}_${nx.date}_l`, `${k.icon} ${b.name} ${nx.days === 1 ? "morgen" : `in ${nx.days} Tagen`}`,
+            b.ideas ? `Geschenkidee: ${b.ideas.split("\n")[0]}` : k.name);
+        }
+      }
+      for (const x of deadlinesRef.current) {
+        const st = deadlineStatus(x, today);
+        if (st.level === "ok") continue;
+        once(`d_${x.id}_${x.date}_${st.level}`, `${deadlineCat(x.cat).icon} ${x.title}`,
+          st.level === "expired" ? `abgelaufen seit ${fmtDateDE(x.date)}` : `läuft ab am ${fmtDateDE(x.date)}`);
+      }
+    };
+    check();
+    const iv = setInterval(check, 30 * 60000);
+    return () => clearInterval(iv);
+  }, [loaded, bdays, deadlines]);
 
   // ---------- Tastatur erkennen: Tab-Leiste ausblenden ----------
   useEffect(() => {
@@ -552,6 +618,7 @@ export default function App({ onSignOut }) {
     else openNewAt(toISODate(addDays(parseISODate(today), 1)), "09:00");
   }
   function openEvent(ev) {
+    if (ev && ev._bday) { const b = bdays.find((x) => x.id === ev._bday); if (b) setBdayOpen(b); return; }
     const base = events.find((x) => x.id === ev.id) || ev;
     setEditor({ draft: { ...base }, isNew: false, occDate: ev.date });
   }
@@ -575,7 +642,11 @@ export default function App({ onSignOut }) {
   useScrollLock(!!confirmDel);
 
   function openDay(iso) { setCursor(iso); setCalMode("day"); setTab("kalender"); }
-  function openList(m) { if (m === "shopping") { setTab("einkauf"); return; } setListMode(m); setTab("listen"); }
+  function openList(m, id) {
+    if (m === "shopping") { setTab("einkauf"); return; }
+    setListMode(m); setTab("listen");
+    if (id) setHighlightId(id);
+  }
 
   function navStep(dir) {
     const c = parseISODate(cursor);
@@ -613,7 +684,7 @@ export default function App({ onSignOut }) {
     flash("ICS-Datei exportiert (Outlook / Google / Apple).");
   }
   function exportJSON() {
-    downloadFile("kalender-backup.json", JSON.stringify({ _copyright: "Copyright by Patrick Thorn", users, areas, types, events, tasks, shopping, notes, gossip, shopFav, shopStore, shopWord, settings }, null, 2), "application/json");
+    downloadFile("kalender-backup.json", JSON.stringify({ _copyright: "Copyright by Patrick Thorn", users, areas, types, events, tasks, shopping, notes, gossip, shopFav, shopStore, shopWord, deadlines, bdays, settings }, null, 2), "application/json");
     flash("JSON-Backup exportiert.");
   }
   function importJSON(file) {
@@ -636,6 +707,8 @@ export default function App({ onSignOut }) {
       if (Array.isArray(d.shopFav)) persist.shopFav(d.shopFav);
       if (Array.isArray(d.shopStore)) persist.shopStore(d.shopStore);
       if (Array.isArray(d.shopWord)) persist.shopWord(d.shopWord);
+      if (Array.isArray(d.deadlines)) persist.deadlines(d.deadlines);
+      if (Array.isArray(d.bdays)) persist.bdays(d.bdays);
       if (d.settings && typeof d.settings === "object") persist.settings({ ...settings, ...d.settings });
       flash("Backup wiederhergestellt.");
       setSheet(null);
@@ -695,6 +768,9 @@ export default function App({ onSignOut }) {
   const fill = (tab === "kalender" && calMode !== "month") || (tab === "arbeit" && workMode === "week");
   const shopOpen = shopping.filter((x) => !x.done).length;
   const tasksOpen = tasks.filter((x) => !x.done).length;
+  const todayIso = todayISO();
+  const dlAttention = deadlines.filter((x) => deadlineStatus(x, todayIso).level !== "ok").length;
+  const bdaySoon = bdays.filter((b) => bdayNext(b, todayIso).days <= (b.lead ?? 7)).length;
   const showFab = tab !== "listen" && tab !== "einkauf";
   const tabs = TABS.filter((tb) => wide || !tb.wideOnly);
   // am iPhone gehört „Arbeit" zum Kalender-Tab
@@ -714,7 +790,7 @@ export default function App({ onSignOut }) {
           <div style={{ position: "sticky", top: 0, zIndex: 100, padding: "calc(env(safe-area-inset-top) + 10px) 24px 8px", display: "flex", alignItems: "center", gap: 12 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 10, flex: "1 1 0", minWidth: 0 }}>
               <AppLogo size={34} accent={t.accent} />
-              <span style={{ fontWeight: 750, fontSize: 18, letterSpacing: "-.01em" }}>Kalender</span>
+              {roomy && <span style={{ fontWeight: 750, fontSize: 18, letterSpacing: "-.01em" }}>Kalender</span>}
             </div>
             <nav className="glass" aria-label="Bereiche" style={{ display: "flex", padding: 4, borderRadius: 999, gap: 2 }}>
               {tabs.map((tb) => {
@@ -766,6 +842,7 @@ export default function App({ onSignOut }) {
             <>
               <LargeTitle t={t} title="Heute" sub={todayTitle} right={globalBtns} />
               <TodayView t={t} ctx={ctx} events={events} tasks={tasks} setTasks={persist.tasks} gossip={gossip} shoppingOpen={shopOpen}
+                deadlines={deadlines} bdays={bdays}
                 onSelect={openEvent} onOpenList={openList} onPickDay={openDay} wide={wide} />
             </>
           )}
@@ -836,12 +913,22 @@ export default function App({ onSignOut }) {
           {tab === "listen" && (
             <>
               <LargeTitle t={t} title="Listen" right={globalBtns} />
-              <Segmented t={t} value={listMode} onChange={setListMode} style={{ marginTop: 12, marginBottom: 14, maxWidth: wide ? 480 : undefined }} options={[
-                { id: "tasks", label: "Aufgaben", badge: tasksOpen || null, badgeColor: t.muted },
-                { id: "notes", label: "Notizen" },
-                { id: "gossip", label: "Gossip" },
-              ]} />
+              <div className="hscroll" role="tablist" style={{ display: "flex", gap: 8, margin: "12px -16px 14px", padding: "2px 16px 6px" }}>
+                {[
+                  { id: "tasks", label: "Aufgaben", n: tasksOpen },
+                  { id: "deadlines", label: "Fristen", n: dlAttention, warn: true },
+                  { id: "birthdays", label: "Geburtstage", n: bdaySoon, warn: true },
+                  { id: "notes", label: "Notizen" },
+                  { id: "gossip", label: "Gossip" },
+                ].map((m) => (
+                  <Pill key={m.id} t={t} active={listMode === m.id} onClick={() => setListMode(m.id)} style={{ minHeight: 38 }}>
+                    {m.label}{m.n ? <span style={{ color: m.warn ? "#E8730C" : t.muted, fontWeight: 800 }}>{m.n}</span> : null}
+                  </Pill>
+                ))}
+              </div>
               {listMode === "tasks" && <Tasks t={t} ctx={ctx} tasks={tasks} setTasks={persist.tasks} />}
+              {listMode === "deadlines" && <Deadlines t={t} ctx={ctx} items={deadlines} setItems={persist.deadlines} />}
+              {listMode === "birthdays" && <Birthdays t={t} ctx={ctx} items={bdays} setItems={persist.bdays} />}
               {listMode === "notes" && <NiceToKnow t={t} ctx={ctx} items={notes} setItems={persist.notes} />}
               {listMode === "gossip" && <Gossip t={t} ctx={ctx} items={gossip} setItems={persist.gossip} />}
             </>
@@ -893,7 +980,7 @@ export default function App({ onSignOut }) {
 
       {/* ===== Sheets ===== */}
       {sheet === "search" && (
-        <SearchSheet t={t} ctx={ctx} data={{ events, tasks, shopping, notes, gossip }} onClose={() => setSheet(null)}
+        <SearchSheet t={t} ctx={ctx} data={{ events, tasks, shopping, notes, gossip, deadlines, bdays }} onClose={() => setSheet(null)}
           onOpen={(r) => {
             setSheet(null);
             if (r.kind === "event") { openEvent(r.item); return; }
@@ -929,10 +1016,6 @@ export default function App({ onSignOut }) {
           </Group>
           {sheet === "settings" && (
             <>
-              <GroupLabel t={t}>Darstellung</GroupLabel>
-              <Segmented t={t} value={themePref} onChange={setThemePref} options={[
-                { id: "auto", label: "Automatisch" }, { id: "light", label: "Hell" }, { id: "dark", label: "Dunkel" },
-              ]} />
               <GroupLabel t={t}>Termine & Daten</GroupLabel>
               <Group t={t}>
                 <Row t={t} icon={<Icon name="download" size={17} />} iconBg="#2FB57F" label="Dienstplan importieren (ICS)" onClick={() => { setSheet(null); setRosterOpen(true); }} />
@@ -965,6 +1048,15 @@ export default function App({ onSignOut }) {
       {editor && (
         <EventEditor t={t} ctx={ctx} draft={editor.draft} isNew={editor.isNew}
           canEdit={canEditEvent(editor.draft)} onSave={saveEvent} onDelete={deleteEvent} onClose={() => setEditor(null)} />
+      )}
+      {bdayOpen && (
+        <BirthdaySheet t={t} ctx={ctx} draft={bdayOpen} isNew={false} onClose={() => setBdayOpen(null)}
+          onDelete={(b) => { deleteWithUndo("bday", b); setBdayOpen(null); }}
+          onSave={(d) => {
+            const clean = { ...d, name: d.name.trim(), year: d.year ? Number(d.year) : "", lead: Number(d.lead), updatedAt: Date.now() };
+            persist.bdays(bdaysRef.current.map((x) => (x.id === d.id ? { ...x, ...clean } : x)));
+            flash("Gespeichert."); setBdayOpen(null);
+          }} />
       )}
       {adminOpen && <Admin t={t} ctx={ctx} onClose={() => setAdminOpen(false)} />}
       {rosterOpen && (
@@ -1039,6 +1131,10 @@ function SearchSheet({ t, ctx, data, onClose, onOpen }) {
       .map((x) => ({ kind: "notes", item: x, ts: x.createdAt, title: x.title || x.text, who: x.addedBy, icon: "💡", label: "Notiz" })),
     ...data.gossip.filter((x) => hay(x.title, x.text).includes(s))
       .map((x) => ({ kind: "gossip", item: x, ts: x.createdAt, title: x.title || x.text, who: x.addedBy, icon: "🍵", label: "Gossip" })),
+    ...data.deadlines.filter((x) => hay(x.title, x.note, deadlineCat(x.cat).name).includes(s))
+      .map((x) => ({ kind: "deadlines", item: x, ts: x.createdAt, title: x.title, who: x.owner || x.addedBy, icon: deadlineCat(x.cat).icon, label: "Frist", sub: x.date ? `bis ${fmtDateDE(x.date)}` : "" })),
+    ...data.bdays.filter((x) => hay(x.name, x.ideas, x.note, bdayKind(x.kind).name).includes(s))
+      .map((x) => ({ kind: "birthdays", item: x, ts: x.createdAt, title: x.name, who: x.addedBy, icon: bdayKind(x.kind).icon, label: bdayKind(x.kind).name, sub: fmtDateDE(bdayNext(x).date, false) })),
   ];
   // Termine: kommende zuerst (nächster oben), dann vergangene; Rest nach Datum
   const nowMs = Date.now();
@@ -1059,7 +1155,7 @@ function SearchSheet({ t, ctx, data, onClose, onOpen }) {
           }} />
         {q && <button onClick={() => setQ("")} aria-label="Suche leeren" style={{ position: "absolute", right: 4, top: "50%", transform: "translateY(-50%)", width: 40, height: 40, border: "none", background: "none", color: t.faint, cursor: "pointer", display: "grid", placeItems: "center" }}><Icon name="x" size={18} /></button>}
       </div>
-      {!s && <div style={{ fontSize: 14.5, color: t.faint, textAlign: "center", padding: "26px 10px" }}>Sucht in Terminen, Aufgaben, Einkaufsliste, Notizen und Gossip.</div>}
+      {!s && <div style={{ fontSize: 14.5, color: t.faint, textAlign: "center", padding: "26px 10px" }}>Sucht in Terminen, Aufgaben, Einkaufsliste, Fristen, Geburtstagen, Notizen und Gossip.</div>}
       {s && results.length === 0 && <div style={{ fontSize: 15, color: t.muted, textAlign: "center", padding: "26px 10px" }}>Nichts gefunden für „{q.trim()}".</div>}
       {groups.map(([label, list]) => (
         <React.Fragment key={label}>
