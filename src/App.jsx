@@ -11,11 +11,11 @@ import {
   PRIORITIES, theme, uid, local, WEEKDAYS, WEEKDAYS_LONG,
   todayISO, toISODate, parseISODate, addDays, startOfWeek, monthGrid, isoWeek,
   MONTHS, occurrencesInRange, buildICS, downloadFile, timeToMin, minToTime,
-  toggleTaskState, birthdayEvents, deadlineStatus, deadlineCat, bdayNext, bdayKind, fmtDateDE,
+  toggleTaskState, birthdayEvents, workCategoryOf, deadlineStatus, deadlineCat, bdayNext, bdayKind, fmtDateDE,
 } from "./cal/data.js";
 import {
   Toast, Btn, useScrollLock, Icon, AppLogo, CircleBtn, accentFill, LargeTitle, Segmented, NavGroup, Modal,
-  Group, Row, SelectRow, UserAvatar, Pill, SwipeArea, GroupLabel,
+  Group, Row, SelectRow, UserAvatar, Pill, SwipeArea, GroupLabel, Toggle,
 } from "./cal/components.jsx";
 import { TimeGrid, MonthView, TodayView, WorkView } from "./cal/views.jsx";
 import { EventEditor } from "./cal/EventEditor.jsx";
@@ -503,8 +503,12 @@ export default function App({ onSignOut }) {
   };
 
   // ---------- Filter (nur Kalender-Tab) ----------
+  // Arbeitstermine stehen im Arbeit-Kalender; im normalen Kalender nur auf Wunsch (pro Gerät)
+  const [calWork, setCalWorkRaw] = useState(() => { try { return localStorage.getItem("kal_calWork") === "1"; } catch { return false; } });
+  const setCalWork = (v) => { setCalWorkRaw(v); try { localStorage.setItem("kal_calWork", v ? "1" : "0"); } catch {} };
   const activeFilterCount = [fUser, fArea, fPrio, fType, fPart].filter((x) => x !== "all").length;
   const filteredEvents = useMemo(() => events.filter((ev) => {
+    if (!calWork && workCategoryOf(ev)) return false;
     if (fUser !== "all" && ev.creatorId !== fUser) return false;
     if (fArea !== "all" && ev.areaId !== fArea) return false;
     if (fPrio !== "all" && ev.priority !== fPrio) return false;
@@ -513,7 +517,7 @@ export default function App({ onSignOut }) {
       if (!users.every((u) => (ev.participants || []).includes(u.id))) return false;
     } else if (fPart !== "all" && !(ev.participants || []).includes(fPart)) return false;
     return true;
-  }), [events, fUser, fArea, fPrio, fType, fPart, users]);
+  }), [events, fUser, fArea, fPrio, fType, fPart, users, calWork]);
   function resetFilters() { setFUser("all"); setFArea("all"); setFPrio("all"); setFType("all"); setFPart("all"); }
 
   // ---------- sichtbarer Zeitraum ----------
@@ -633,12 +637,15 @@ export default function App({ onSignOut }) {
   }
   function saveEvent(draft) {
     let next;
+    const isWork = !!workCategoryOf(draft);
+    const where = tab === "kalender" && isWork && !calWork ? " – steht im Arbeit-Kalender."
+      : tab === "arbeit" && !isWork ? " – ohne Arbeits-Icon im normalen Kalender." : ".";
     if (draft.id == null) {
       next = [...events, { ...draft, id: uid("ev"), createdAt: Date.now(), updatedAt: Date.now() }];
-      flash("Termin erstellt.");
+      flash("Termin erstellt" + where);
     } else {
       next = events.map((x) => (x.id === draft.id ? { ...draft, updatedAt: Date.now() } : x));
-      flash("Termin gespeichert.");
+      flash("Termin gespeichert" + where);
     }
     persist.events(next);
     setEditor(null);
@@ -876,7 +883,7 @@ export default function App({ onSignOut }) {
               )}
               <SwipeArea onPrev={() => navStep(-1)} onNext={() => navStep(1)} animKey={calMode + cursor} style={{ marginTop: 12 }}>
                 {calMode === "month"
-                  ? <MonthView t={t} ctx={ctx} dateISO={cursor} occ={occ} wide={wide} onSelect={openEvent}
+                  ? <MonthView t={t} ctx={ctx} dateISO={cursor} occ={occ} wide={wide} legend={calWork} onSelect={openEvent}
                       onPickDay={(iso) => { setCursor(iso); setCalMode("day"); }} onSelectDay={setCursor} onCreateAt={openNewAt} />
                   : <TimeGrid t={t} ctx={ctx} days={calDays} occ={occ} wide={wide} onSelect={openEvent} bottomPad={bottomPad}
                       onPickDay={(iso) => { setCursor(iso); setCalMode("day"); }} onPickDate={setCursor} onCreateAt={openNewAt} />}
@@ -1000,6 +1007,14 @@ export default function App({ onSignOut }) {
             <SelectRow t={t} label="Terminart" value={fType} onChange={setFType} options={[["all", "Alle"], ...types.filter((x) => x.active !== false).map((x) => [x.id, `${x.icon} ${x.name}`])]} />
             <SelectRow t={t} label="Dabei" value={fPart} onChange={setFPart} last options={[["all", "Alle"], ["both", "Alle gemeinsam"], ...users.map((u) => [u.id, `${u.name} dabei`])]} />
           </Group>
+          <Group t={t}>
+            <Row t={t} label="Arbeit im Kalender zeigen" last>
+              <Toggle t={t} checked={calWork} onChange={setCalWork} label="Arbeit im Kalender zeigen" />
+            </Row>
+          </Group>
+          <div style={{ fontSize: 13, color: t.faint, margin: "-4px 4px 12px", lineHeight: 1.4 }}>
+            Arbeitstermine (AAA, Eurowings, Flug, Meeting, Simulator) stehen im Arbeit-Kalender. „Heute“ zeigt sie immer.
+          </div>
           {activeFilterCount > 0 && <Btn t={t} kind="ghost" onClick={resetFilters} style={{ width: "100%" }}>Alle Filter zurücksetzen</Btn>}
           <div style={{ fontSize: 13, color: t.faint, marginTop: 10, textAlign: "center" }}>Filter wirken im Kalender-Tab.</div>
         </Modal>

@@ -389,7 +389,7 @@ export function Legend({ t, style }) {
   );
 }
 
-export function MonthView({ t, ctx, dateISO, occ, onSelect, onPickDay, onSelectDay, onCreateAt, wide }) {
+export function MonthView({ t, ctx, dateISO, occ, onSelect, onPickDay, onSelectDay, onCreateAt, wide, legend = true }) {
   const cur = parseISODate(dateISO);
   const year = cur.getFullYear(), month = cur.getMonth();
   const grid = monthGrid(year, month);
@@ -466,7 +466,7 @@ export function MonthView({ t, ctx, dateISO, occ, onSelect, onPickDay, onSelectD
             );
           })}
         </div>
-        <Legend t={t} style={{ marginTop: 12 }} />
+        {legend && <Legend t={t} style={{ marginTop: 12 }} />}
       </div>
     );
   }
@@ -543,7 +543,7 @@ export function MonthView({ t, ctx, dateISO, occ, onSelect, onPickDay, onSelectD
             {onCreateAt && <div style={{ marginTop: 12 }}><Pill t={t} onClick={() => onCreateAt(dateISO, "09:00")}><Icon name="plus" size={17} />Termin eintragen</Pill></div>}
           </Empty>
         : selItems.map((ev, i) => <EventRow key={ev.id + i} t={t} ev={ev} ctx={ctx} onClick={() => onSelect(ev)} />)}
-      <Legend t={t} style={{ marginTop: 14 }} />
+      {legend && <Legend t={t} style={{ marginTop: 14 }} />}
     </div>
   );
 }

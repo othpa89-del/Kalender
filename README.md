@@ -4,7 +4,7 @@ Gemeinsamer **Familien- und Business-Kalender** mit Terminen und Aufgaben und
 **Echtzeit-Synchronisation** über Supabase. Dieselben Daten auf iPhone, iPad und
 Laptops – live. Läuft als installierbare Web-App (PWA) auf iOS, Android und im Browser.
 
-## ✨ Funktionen (v2.3 – helles „Glass"-Design, für iPhone optimiert)
+## ✨ Funktionen (v2.4 – helles „Glass"-Design, für iPhone optimiert)
 
 - **Bereiche:** **Heute** · **Kalender** · **Einkauf** · **Listen** (am iPad
   zusätzlich **Arbeit**, am iPhone über den Kalender erreichbar). Auf dem iPhone
@@ -22,6 +22,10 @@ Laptops – live. Läuft als installierbare Web-App (PWA) auf iOS, Android und i
   Ganztags-Eintrag (🎂 Name + Alter).
 - **Farben nach Kategorie:** Eurowings/Flug/Simulator · AAA · Meeting · Privat
   (Legende unter dem Kalender).
+- **Arbeit getrennt vom Familienkalender:** Arbeitstermine (AAA, Eurowings, Flug,
+  Meeting, Simulator) stehen nur im Arbeit-Kalender; der normale Kalender zeigt nur
+  Privates. „Heute" zeigt beides. Schalter „Arbeit im Kalender zeigen" im Filter
+  (pro Gerät).
 - **Arbeit:** Liste nach Kalenderwoche mit Anzahl und **Stunden-Summe**, Filter
   je Kategorie, Kommend/Vergangen, wahlweise Woche/Monat.
 - **Dienstplan-Import (PDF):** monatlichen Eurowings-Dienstplan („Individual duty
