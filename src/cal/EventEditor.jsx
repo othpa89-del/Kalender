@@ -9,6 +9,9 @@ import {
   findConflicts, googleMapsLink, appleMapsLink, googleCalendarLink, uid, parseQuickEvent, todayISO, parseISODate,
 } from "./data.js";
 import { Modal, Btn, Group, Row, SelectRow, DTPill, Toggle, Icon, Pill, GroupLabel } from "./components.jsx";
+// iPhone/iPad: Titel nicht automatisch fokussieren – die Tastatur würde das
+// Sheet verdecken und iOS verschiebt dabei die Tippflächen (Presets).
+const COARSE = typeof window !== "undefined" && !!window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
 
 const MAX_FILE = 800 * 1024; // 800 KB pro Anhang (Cloud-Sync)
 
@@ -166,7 +169,7 @@ export function EventEditor({ t, ctx, draft, onSave, onDelete, onClose, canEdit,
         {/* Titel */}
         <div className="card" style={{ borderRadius: 22, padding: "4px 16px", marginBottom: parsed ? 8 : 12, display: "flex", alignItems: "center", gap: 10 }}>
           {f.icon && <span style={{ fontSize: 24 }} aria-hidden>{f.icon}</span>}
-          <input value={f.title} onChange={(e) => set("title", e.target.value)} autoFocus={isNew}
+          <input value={f.title} onChange={(e) => set("title", e.target.value)} autoFocus={isNew && !COARSE}
             onKeyDown={(e) => { if (e.key === "Enter" && parsed) { e.preventDefault(); applyParsed(); } }}
             placeholder={isNew ? "z. B. Zahnarzt Di 9:30" : "Titel"} aria-label="Titel" enterKeyHint="done" style={{
               flex: 1, minWidth: 0, border: "none", background: "transparent", color: t.text, outline: "none",
@@ -331,8 +334,8 @@ export function EventEditor({ t, ctx, draft, onSave, onDelete, onClose, canEdit,
           color: t.accentText, fontSize: 15.5, fontWeight: 650, fontFamily: "inherit", padding: "10px 6px", marginBottom: 4,
         }}>
           <Icon name="chevronDown" size={18} style={{ transform: more ? "rotate(180deg)" : "none", transition: "transform .2s" }} />
-          {more ? "Weniger" : "Weitere Details"}
-          {!more && <span style={{ color: t.faint, fontWeight: 500, fontSize: 13.5 }}>Ort, Notizen, Anhänge, Terminart …</span>}
+          <span style={{ whiteSpace: "nowrap", flex: "none" }}>{more ? "Weniger" : "Weitere Details"}</span>
+          {!more && <span style={{ color: t.faint, fontWeight: 500, fontSize: 13.5, minWidth: 0, flex: 1, textAlign: "left", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Ort, Notizen, Anhänge, Terminart …</span>}
         </button>
         {more && (
           <div className="fade-up">

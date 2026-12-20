@@ -97,12 +97,15 @@ function useMedia(query) {
   return m;
 }
 
+// iPhone: 4 Tabs (Arbeit erreichbar über den Kalender), iPad: alle 5
 const TABS = [
   { id: "heute", label: "Heute", icon: "sun" },
   { id: "kalender", label: "Kalender", icon: "calendar" },
-  { id: "arbeit", label: "Arbeit", icon: "briefcase" },
+  { id: "arbeit", label: "Arbeit", icon: "briefcase", wideOnly: true },
+  { id: "einkauf", label: "Einkauf", icon: "cart" },
   { id: "listen", label: "Listen", icon: "list" },
 ];
+const LIST_MODES = ["tasks", "notes", "gossip"];
 const CAL_MODES = [
   { id: "day", label: "Tag" }, { id: "3day", label: "3 Tage" }, { id: "week", label: "Woche" }, { id: "month", label: "Monat" },
 ];
@@ -132,7 +135,7 @@ export default function App({ onSignOut }) {
   const [tab, setTab] = useState("heute");
   const [calModeRaw, setCalModeRaw] = useState(() => local.get("calMode"));
   const calMode = calModeRaw || (wide ? "week" : "3day");
-  const [listMode, setListModeRaw] = useState(() => local.get("listMode") || "shopping");
+  const [listMode, setListModeRaw] = useState(() => { const m = local.get("listMode"); return LIST_MODES.includes(m) ? m : "tasks"; });
   const [workMode, setWorkModeRaw] = useState(() => local.get("workMode") || (wide ? "week" : "list"));
   const [cursor, setCursor] = useState(todayISO());
 
@@ -554,7 +557,7 @@ export default function App({ onSignOut }) {
   useScrollLock(!!confirmDel);
 
   function openDay(iso) { setCursor(iso); setCalMode("day"); setTab("kalender"); }
-  function openList(m) { setListMode(m); setTab("listen"); }
+  function openList(m) { if (m === "shopping") { setTab("einkauf"); return; } setListMode(m); setTab("listen"); }
 
   function navStep(dir) {
     const c = parseISODate(cursor);
@@ -674,7 +677,10 @@ export default function App({ onSignOut }) {
   const fill = (tab === "kalender" && calMode !== "month") || (tab === "arbeit" && workMode === "week");
   const shopOpen = shopping.filter((x) => !x.done).length;
   const tasksOpen = tasks.filter((x) => !x.done).length;
-  const showFab = tab !== "listen";
+  const showFab = tab !== "listen" && tab !== "einkauf";
+  const tabs = TABS.filter((tb) => wide || !tb.wideOnly);
+  // am iPhone gehört „Arbeit" zum Kalender-Tab
+  const tabOn = (id) => tab === id || (!wide && id === "kalender" && tab === "arbeit");
 
   const todayTitle = (() => { const d = new Date(); return `${WEEKDAYS_LONG[(d.getDay() + 6) % 7]}, ${d.getDate()}. ${MONTHS[d.getMonth()]} · KW ${isoWeek(todayISO())}`; })();
 
@@ -693,11 +699,11 @@ export default function App({ onSignOut }) {
               <span style={{ fontWeight: 750, fontSize: 18, letterSpacing: "-.01em" }}>Kalender</span>
             </div>
             <nav className="glass" aria-label="Bereiche" style={{ display: "flex", padding: 4, borderRadius: 999, gap: 2 }}>
-              {TABS.map((tb) => {
-                const on = tab === tb.id;
+              {tabs.map((tb) => {
+                const on = tabOn(tb.id);
                 return (
                   <button key={tb.id} onClick={() => setTab(tb.id)} aria-current={on ? "page" : undefined} style={{
-                    display: "inline-flex", alignItems: "center", gap: 7, minHeight: 40, padding: "0 16px", borderRadius: 999, border: "none",
+                    display: "inline-flex", alignItems: "center", gap: 7, minHeight: 40, padding: "0 14px", borderRadius: 999, border: "none",
                     cursor: "pointer", fontFamily: "inherit", fontSize: 15, fontWeight: on ? 700 : 600,
                     background: on ? t.segOn : "transparent", color: on ? t.accentText : t.muted,
                     boxShadow: on ? `inset 0 1px 0 ${t.glassHi}, 0 2px 8px rgba(0,0,0,.15)` : "none",
@@ -738,7 +744,12 @@ export default function App({ onSignOut }) {
                   <NavGroup t={t} onPrev={() => navStep(-1)} onNext={() => navStep(1)} onToday={goToday}
                     prevLabel={{ day: "Voriger Tag", "3day": "Vorige 3 Tage", week: "Vorige Woche", month: "Voriger Monat" }[calMode]}
                     nextLabel={{ day: "Nächster Tag", "3day": "Nächste 3 Tage", week: "Nächste Woche", month: "Nächster Monat" }[calMode]} />
-                  <span aria-live="polite" style={{ fontSize: 14.5, color: t.muted, fontWeight: 600, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", order: wide ? -1 : 0 }}>{calSub}</span>
+                  <span aria-live="polite" style={{ fontSize: 14.5, color: t.muted, fontWeight: 600, minWidth: 0, flex: wide ? "0 1 auto" : "1 1 auto", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", order: wide ? -1 : 0 }}>{calSub}</span>
+                  {!wide && (
+                    <Pill t={t} onClick={() => setTab("arbeit")} style={{ minHeight: 40, flex: "none" }}>
+                      <Icon name="briefcase" size={16} />Arbeit
+                    </Pill>
+                  )}
                 </div>
               </div>
               {activeFilterCount > 0 && (
@@ -760,6 +771,12 @@ export default function App({ onSignOut }) {
           {/* ================= ARBEIT ================= */}
           {tab === "arbeit" && (
             <>
+              {!wide && (
+                <button onClick={() => setTab("kalender")} style={{
+                  display: "inline-flex", alignItems: "center", gap: 2, background: "none", border: "none", color: t.accentText,
+                  fontSize: 16, fontWeight: 600, fontFamily: "inherit", cursor: "pointer", padding: "4px 4px 6px 0", marginLeft: -4, minHeight: 36,
+                }}><Icon name="chevronLeft" size={20} />Kalender</button>
+              )}
               <LargeTitle t={t} title="Arbeit" sub={wide ? "AAA · Eurowings · Flug · Meeting · Simulator" : null}
                 right={<><CircleBtn t={t} label="Dienstplan importieren (ICS)" onClick={() => setRosterOpen(true)}><Icon name="download" size={19} /></CircleBtn>{globalBtns}</>} />
               <div style={{ marginTop: 14 }}>
@@ -769,20 +786,26 @@ export default function App({ onSignOut }) {
             </>
           )}
 
+          {/* ================= EINKAUF ================= */}
+          {tab === "einkauf" && (
+            <>
+              <LargeTitle t={t} title="Einkauf" right={globalBtns} style={{ marginBottom: 14 }} />
+              <Shopping t={t} ctx={ctx} items={shopping} setItems={persist.shopping} setItemsFn={shopItemsFn}
+                favs={shopFav} setFavs={persist.shopFav} lists={shopStore} setLists={persist.shopStore}
+                words={shopWord} setWords={persist.shopWord} setWordsFn={shopWordsFn} wide={wide} />
+            </>
+          )}
+
           {/* ================= LISTEN ================= */}
           {tab === "listen" && (
             <>
               <LargeTitle t={t} title="Listen" right={globalBtns} />
-              <Segmented t={t} value={listMode} onChange={setListMode} style={{ marginTop: 12, marginBottom: 14, maxWidth: wide ? 560 : undefined }} options={[
+              <Segmented t={t} value={listMode} onChange={setListMode} style={{ marginTop: 12, marginBottom: 14, maxWidth: wide ? 480 : undefined }} options={[
                 { id: "tasks", label: "Aufgaben", badge: tasksOpen || null, badgeColor: t.muted },
-                { id: "shopping", label: "Einkauf", badge: shopOpen || null, badgeColor: t.muted },
                 { id: "notes", label: "Notizen" },
                 { id: "gossip", label: "Gossip" },
               ]} />
               {listMode === "tasks" && <Tasks t={t} ctx={ctx} tasks={tasks} setTasks={persist.tasks} />}
-              {listMode === "shopping" && <Shopping t={t} ctx={ctx} items={shopping} setItems={persist.shopping} setItemsFn={shopItemsFn}
-                favs={shopFav} setFavs={persist.shopFav} lists={shopStore} setLists={persist.shopStore}
-                words={shopWord} setWords={persist.shopWord} setWordsFn={shopWordsFn} wide={wide} />}
               {listMode === "notes" && <NiceToKnow t={t} ctx={ctx} items={notes} setItems={persist.notes} />}
               {listMode === "gossip" && <Gossip t={t} ctx={ctx} items={gossip} setItems={persist.gossip} />}
             </>
@@ -807,8 +830,8 @@ export default function App({ onSignOut }) {
           display: "flex", alignItems: "center", gap: 10,
         }}>
           <nav className="glass" aria-label="Bereiche" style={{ flex: 1, display: "flex", padding: 5, borderRadius: 999, pointerEvents: "auto", minWidth: 0 }}>
-            {TABS.map((tb) => {
-              const on = tab === tb.id;
+            {tabs.map((tb) => {
+              const on = tabOn(tb.id);
               return (
                 <button key={tb.id} onClick={() => setTab(tb.id)} aria-current={on ? "page" : undefined} style={{
                   flex: "1 1 0", minWidth: 0, height: 54, borderRadius: 999, border: "none", cursor: "pointer", fontFamily: "inherit",
@@ -838,7 +861,8 @@ export default function App({ onSignOut }) {
           onOpen={(r) => {
             setSheet(null);
             if (r.kind === "event") { openEvent(r.item); return; }
-            setListMode(r.kind); setTab("listen"); setHighlightId(r.item.id);
+            if (r.kind === "shopping") setTab("einkauf"); else { setListMode(r.kind); setTab("listen"); }
+            setHighlightId(r.item.id);
           }} />
       )}
       {sheet === "filter" && (
