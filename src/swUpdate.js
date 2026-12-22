@@ -23,8 +23,9 @@ export function watchForUpdates(onReady) {
   const onChange = () => {
     if (!hadController || done) return;
     const fresh = Date.now() - shownAt < 15000;
-    const busy = !!document.querySelector('[role="dialog"], [role="alertdialog"]');
-    if (document.visibilityState === "hidden" || (fresh && !busy)) {
+    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement && document.activeElement.tagName) || "");
+    const busy = typing || !!document.querySelector('[role="dialog"], [role="alertdialog"]');
+    if (!busy && (fresh || document.visibilityState === "hidden")) {
       done = true;
       window.location.reload();
     } else onReady();

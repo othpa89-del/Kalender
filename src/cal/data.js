@@ -131,7 +131,7 @@ export const WORK_CATEGORIES = [
   { id: "eurowings", label: "Eurowings", icon: "🛩️", re: /\beurowings\b/i },
   { id: "flug", label: "Flug", icon: "✈️", re: /\bflug\b/i },
   { id: "meeting", label: "Meeting", icon: "👥", re: /\bmeeting\b/i },
-  { id: "simulator", label: "Simulator", icon: "🛫", re: /\b(simulator|sim)\b/i },
+  { id: "simulator", label: "Simulator", icon: "🛫", re: /\b(simulator|sim)\b(?![-\s]?(karte|card))/i },
 ];
 const noVS = (s) => String(s || "").replace(/\uFE0F/g, "");
 export function workCategoryOf(ev) {

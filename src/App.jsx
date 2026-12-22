@@ -904,7 +904,7 @@ export default function App({ onSignOut }) {
                 right={<><CircleBtn t={t} label="Dienstplan importieren (PDF/ICS)" onClick={() => setRosterOpen(true)}><Icon name="download" size={19} /></CircleBtn>{globalBtns}</>} />
               <div style={{ marginTop: 14 }}>
                 <WorkView t={t} ctx={ctx} events={events} mode={workMode} setMode={setWorkMode} wide={wide} bottomPad={bottomPad}
-                  onSelect={openEvent} onPickDay={openDay} onCreateAt={openNewAt} />
+                  onSelect={openEvent} onCreateAt={openNewAt} />
               </div>
             </>
           )}

@@ -854,8 +854,10 @@ function occDurLabel(o) {
 const WORK_MEMORY_MS = 30 * 60 * 1000;
 let workMemory = null;
 
-export function WorkView({ t, ctx, events, mode, setMode, onSelect, onPickDay, onCreateAt, wide, bottomPad }) {
+export function WorkView({ t, ctx, events, mode, setMode, onSelect, onCreateAt, wide, bottomPad }) {
   const today = todayISO();
+  // Tagesansicht bleibt in „Arbeit" (der normale Kalender blendet Arbeit aus)
+  const [dayISO, setDayISO] = React.useState(null);
   const [mem] = React.useState(() => (workMemory && Date.now() - workMemory.ts < WORK_MEMORY_MS ? workMemory : null));
   const [cat, setCat] = React.useState(mem ? mem.cat : "all");
   const [past, setPast] = React.useState(mem ? mem.past : false);
@@ -906,6 +908,24 @@ export function WorkView({ t, ctx, events, mode, setMode, onSelect, onPickDay, o
     return occurrencesInRange(work.filter((o) => cat === "all" || o._cat === cat), from, to)[0] || null;
   }, [work, mode, shownCount, rangeEnd, cat]);
 
+  if (dayISO) {
+    const d = parseISODate(dayISO), ds = startOfWeek(d);
+    const dayOcc = occurrencesInRange(work, toISODate(ds), toISODate(addDays(ds, 6)))
+      .filter((o) => cat === "all" || o._cat === cat);
+    return (
+      <div>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 10 }}>
+          <Pill t={t} onClick={() => { setAnchorISO(dayISO); setDayISO(null); }} style={{ minHeight: 44 }}>
+            <Icon name="chevronLeft" size={17} />{mode === "month" ? "Monat" : "Woche"}
+          </Pill>
+          <span style={{ fontWeight: 700, fontSize: 16 }}>{WEEKDAYS_LONG[wdIdx(d)]}, {d.getDate()}. {MONTHS[d.getMonth()]}</span>
+        </div>
+        <TimeGrid t={t} ctx={ctx} days={[dayISO]} occ={dayOcc} wide={wide} onSelect={onSelect}
+          onPickDate={setDayISO} onCreateAt={onCreateAt} bottomPad={bottomPad} />
+      </div>
+    );
+  }
+
   const step = (dir) => setAnchorISO(mode === "week" ? toISODate(addDays(ws, dir * 7)) : toISODate(new Date(mY, mM + dir, 1)));
   const periodTitle = mode === "week" ? `KW ${isoWeek(wsISO)} · ${dm(wsISO)}–${dm(weISO)}` : `${MONTHS[mM]} ${mY}`;
   const minutes = base.filter(byCat).reduce((s, o) => s + occMinutes(o), 0);
@@ -950,9 +970,9 @@ export function WorkView({ t, ctx, events, mode, setMode, onSelect, onPickDay, o
       )}
 
       {mode === "week" && <TimeGrid t={t} ctx={ctx} days={Array.from({ length: 7 }, (_, i) => toISODate(addDays(ws, i)))} occ={rangeOcc.filter(byCat)}
-        onSelect={onSelect} onPickDay={onPickDay} onCreateAt={onCreateAt} wide={wide} bottomPad={bottomPad} />}
+        onSelect={onSelect} onPickDay={setDayISO} onCreateAt={onCreateAt} wide={wide} bottomPad={bottomPad} />}
       {mode === "month" && <MonthView t={t} ctx={ctx} dateISO={anchorISO.slice(0, 7) === msISO.slice(0, 7) ? anchorISO : msISO} occ={rangeOcc.filter(byCat)} wide={wide}
-        onSelect={onSelect} onPickDay={onPickDay} onSelectDay={setAnchorISO} />}
+        onSelect={onSelect} onPickDay={setDayISO} onSelectDay={setAnchorISO} />}
       {mode === "list" && <WorkList t={t} ctx={ctx} items={listOcc.filter(byCat)} past={past} today={today} catLabel={catInfo && catInfo.label} onSelect={onSelect} />}
     </div>
   );

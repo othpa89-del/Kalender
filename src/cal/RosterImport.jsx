@@ -49,6 +49,7 @@ function similarDeadline(deadlines, c, userId, used) {
   const nameW = words(c.name), code = c.code.toLowerCase();
   return deadlines.find((d) => {
     if (d.srcKey || used.has(d.id) || d.cat !== "lic" || (d.owner && d.owner !== userId)) return false;
+    if (/\bAAA\b/i.test(`${d.title} ${d.note || ""}`)) return false; // AAA bleibt getrennt
     const tw = words(d.title);
     if (!tw.length) return false;
     return tw.includes(code) || (tw[0].length >= 5 && nameW.includes(tw[0]));
