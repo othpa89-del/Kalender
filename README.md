@@ -30,7 +30,8 @@ Laptops – live. Läuft als installierbare Web-App (PWA) auf iOS, Android und i
   je Kategorie, Kommend/Vergangen, wahlweise Woche/Monat.
 - **Dienstplan-Import (PDF):** monatlichen Eurowings-Dienstplan („Individual duty
   plan" aus NetLine/Crew) hochladen – ein Eintrag je Diensttag mit Dienstbeginn/-ende,
-  Positionierung (DH), Hotel und Dienstzeit, Icon je Tätigkeit (💻 CBT, 👥 Seminar/
+  Positionierung (DH), Hotel und Dienstzeit; die UTC-Zeiten des Plans werden in
+  Wiener Zeit umgerechnet (inkl. Sommerzeit). Icon je Tätigkeit (💻 CBT, 👥 Seminar/
   Meeting, 🎓 Kurs, 🛫 Sim, ✈️ Positionierung), Kategorie immer Eurowings. Off-Tage
   und Abwesenheiten entfallen. Erneuter Import aktualisiert geänderte und entfernt
   gestrichene Dienste. Gültigkeiten (Medical, OPC, FCL Check …) lassen sich als

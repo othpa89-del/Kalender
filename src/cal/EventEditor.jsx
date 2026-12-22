@@ -49,9 +49,9 @@ export function EventEditor({ t, ctx, draft, onSave, onDelete, onClose, canEdit,
   const conflicts = useMemo(() => {
     if (!f.date || !f.start || !f.end) return [];
     return findConflicts(f, ctx.events);
-  }, [f.date, f.start, f.end, f.allDay, f.id, ctx.events]);
+  }, [f.date, f.endDate, f.start, f.end, f.allDay, f.id, ctx.events]);
   // Bestätigte Überschneidung gilt nur für GENAU diese Zeit.
-  useEffect(() => { setConfirmConflict(false); }, [f.date, f.start, f.end, f.allDay]);
+  useEffect(() => { setConfirmConflict(false); }, [f.date, f.endDate, f.start, f.end, f.allDay]);
 
   const rec = f.recurrence || { freq: "none" };
   const readOnly = !canEdit;
@@ -63,7 +63,11 @@ export function EventEditor({ t, ctx, draft, onSave, onDelete, onClose, canEdit,
     setF((p) => {
       const n = { ...p, title: parsed.title || p.title };
       if (parsed.date) { n.date = parsed.date; n.endDate = parsed.date; }
-      if (parsed.start) { n.allDay = false; n.start = parsed.start; n.end = parsed.end; }
+      if (parsed.start) {
+        n.allDay = false; n.start = parsed.start; n.end = parsed.end;
+        // „22:30–1:10" geht über Mitternacht -> Ende am Folgetag
+        n.endDate = parsed.end <= parsed.start ? fromMs(toMs(n.date, "12:00") + 86400000).date : n.date;
+      }
       return n;
     });
   }

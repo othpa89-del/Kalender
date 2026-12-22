@@ -169,8 +169,8 @@ export function RosterImport({ t, events, areas, deadlines = [], activeUserId = 
     });
     // Aus einem früheren Import, im neuen Plan nicht mehr enthalten -> entfällt
     for (const ev of events) {
-      const k = String(ev.icsUid || "");
-      if (!k.startsWith(NL_PREFIX) || keys.has(k) || ev.date < plan.from || ev.date > plan.to) continue;
+      const k = String(ev.icsUid || ""), planDay = k.slice(NL_PREFIX.length);
+      if (!k.startsWith(NL_PREFIX) || keys.has(k) || planDay < plan.from || planDay > plan.to) continue;
       out.push({
         key: k, existing: ev, status: "entfaellt", cat: ROSTER_CAT, similar: [], selected: true,
         entry: { title: ev.title || "", date: ev.date, endDate: ev.endDate || ev.date, start: ev.start || "", end: ev.end || "", allDay: !!ev.allDay, location: ev.location || "", icon: ev.icon },
@@ -297,7 +297,8 @@ export function RosterImport({ t, events, areas, deadlines = [], activeUserId = 
         <div style={{ fontSize: 13.5, color: t.muted, lineHeight: 1.5 }}>
           Wähle den monatlichen <b>Eurowings-Dienstplan als PDF</b> („Individual duty plan“ – z. B. aus der Mail in
           „Dateien“ gesichert). Off-Tage und Abwesenheiten werden nicht eingetragen, alle Dienste kommen als
-          <b> Eurowings</b> in den Kalender – mit Zeiten, Positionierung und Hotel. Das PDF wird nur auf diesem Gerät
+          <b> Eurowings</b> in den Kalender – mit Zeiten, Positionierung und Hotel. Die UTC-Zeiten des Plans werden in
+          Wiener Zeit umgerechnet. Das PDF wird nur auf diesem Gerät
           gelesen, Crew-Namen werden nicht übernommen. Lädst du einen geänderten Plan erneut hoch, werden Dienste
           aktualisiert und gestrichene entfernt.
           <div style={{ marginTop: 6 }}>Alternativ geht auch eine <b>.ics</b>-Datei aus Crew-App oder Outlook.</div>
@@ -312,6 +313,7 @@ export function RosterImport({ t, events, areas, deadlines = [], activeUserId = 
               <span aria-hidden>🛩️</span>
               <span style={{ fontWeight: 750 }}>Eurowings {fmtDateDE(planInfo.from, false)}–{fmtDateDE(planInfo.to)}</span>
               <span style={{ color: t.muted }}>{planInfo.days} Diensttage · {fmtHM(planInfo.minutes)} h Dienstzeit</span>
+              <span style={{ color: t.muted }}>Zeiten von UTC in Wiener Zeit umgerechnet</span>
             </div>
           )}
           {/* Optionen */}

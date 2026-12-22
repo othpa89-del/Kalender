@@ -6,8 +6,9 @@
 //  • Änderungen landen zuerst lokal und in einer Warteschlange („Outbox") und
 //    werden gesendet, sobald Verbindung besteht. Pro Eintrag gilt die letzte
 //    Änderung (jeder Termin / Artikel ist eine eigene Zeile).
-//  • Abgleich mit der Cloud: EIN Abruf aller Zeilen; noch nicht gesendete
-//    lokale Änderungen bleiben dabei erhalten.
+//  • Abgleich mit der Cloud: Abruf aller Zeilen (in Teilen zu 1000, mehr
+//    liefert Supabase je Abruf nicht); lokale Änderungen, die noch nicht
+//    gesendet oder erst während des Abrufs entstanden sind, bleiben erhalten.
 //  • Status für die Oberfläche: Ereignis „ctc:sync" { offline, pending, lastSync }.
 //    Geänderte Cloud-Daten: Ereignis „ctc:remote" (detail.silent = ohne Hinweis).
 // ===========================================================================
@@ -16,6 +17,7 @@ const READ_TIMEOUT = 8000;     // Abruf aller Daten
 const WRITE_TIMEOUT = 20000;   // Senden (Anhänge können groß sein)
 const RETRY_MS = 15000;        // neuer Versuch, solange offline
 const CHUNK_BYTES = 900000;    // Senden in Paketen (große Anhänge)
+const PAGE_ROWS = 1000;        // Zeilen je Abruf (Obergrenze von Supabase)
 
 function withTimeout(promise, ms) {
   let timer;
@@ -75,6 +77,7 @@ export function createOfflineStore(supabase) {
   let offline = false, lastSync = 0;
   let flushing = false, flushAgain = false, flushT = null, retryT = null, syncP = null;
   let remoteT = null, hiddenAt = 0, reconnectAfterFlush = false;
+  let during = null;         // Änderungen, die während eines laufenden Abrufs entstehen
 
   const emit = () => {
     try { window.dispatchEvent(new CustomEvent("ctc:sync", { detail: { offline, pending: pending.size, lastSync } })); } catch {}
@@ -115,16 +118,36 @@ export function createOfflineStore(supabase) {
     if (!syncP) syncP = doSyncDown().finally(() => { syncP = null; });
     return syncP;
   }
+  // Alle Zeilen laden. Weiter geht es jeweils NACH dem letzten Schlüssel, damit
+  // gleichzeitiges Hinzufügen/Löschen keine Zeile überspringt.
+  async function fetchAll(id) {
+    const rows = new Map();
+    let last = null;
+    for (;;) {
+      let q = supabase.from("kv").select("key,value", { count: "exact" }).eq("user_id", id);
+      if (last !== null) q = q.gt("key", last);
+      const { data, error, count } = await withTimeout(
+        q.order("key", { ascending: true }).limit(PAGE_ROWS), READ_TIMEOUT);
+      if (error) throw error;
+      const part = data || [];
+      for (const r of part) rows.set(r.key, r.value);
+      // count = Zeilen ab hier; fehlt er, gilt eine nicht volle Seite als letzte
+      if (!part.length || (count != null ? part.length >= count : part.length < PAGE_ROWS)) return rows;
+      last = part[part.length - 1].key;
+    }
+  }
   async function doSyncDown() {
     const id = uid;
     if (!id) return false;
     await initP;
-    const { data, error } = await withTimeout(
-      supabase.from("kv").select("key,value").eq("user_id", id).order("key", { ascending: true }), READ_TIMEOUT);
-    if (error) throw error;
+    // Der Abruf kann älter sein als eine Änderung, die inzwischen schon gesendet
+    // wurde -> alles merken, was seit Beginn offen war oder dazugekommen ist.
+    const mine = during = new Map(pending);
+    let next;
+    try { next = await fetchAll(id); }
+    finally { if (during === mine) during = null; }
     if (id !== uid) return false;
-    const next = new Map((data || []).map((r) => [r.key, r.value]));
-    for (const [k, p] of pending) { if (p.op === "delete") next.delete(k); else next.set(k, p.value); }
+    for (const [k, p] of [...mine, ...pending]) { if (p.op === "delete") next.delete(k); else next.set(k, p.value); }
     const puts = [], dels = [];
     for (const [k, v] of next) if (mem.get(k) !== v) puts.push([k, v]);
     for (const k of mem.keys()) if (!next.has(k)) dels.push(k);
@@ -211,6 +234,8 @@ export function createOfflineStore(supabase) {
     clearTimeout(remoteT);
     remoteT = setTimeout(async () => {
       try {
+        // Ein schon laufender Abruf kennt diese Änderung evtl. noch nicht
+        if (syncP) await syncP.catch(() => {});
         const changed = await syncDown();
         if (changed) window.dispatchEvent(new CustomEvent("ctc:remote", { detail: { silent: false } }));
       } catch { setOffline(true); }
@@ -228,6 +253,7 @@ export function createOfflineStore(supabase) {
   function write(key, p) {
     if (p.op === "delete") mem.delete(key); else mem.set(key, p.value);
     pending.set(key, p);
+    if (during) during.set(key, p);
     idbWrite(db, "kv", p.op === "delete" ? [] : [[key, p.value]], p.op === "delete" ? [key] : []);
     idbWrite(db, "outbox", [[key, p]]);
     emit();

@@ -14,9 +14,19 @@ function nlDate(s) {
   if (!m || MON[m[2]] == null) return null;
   return toISODate(new Date(2000 + Number(m[3]), MON[m[2]], Number(m[1])));
 }
-const hhmm = (s) => `${s.slice(0, 2)}:${s.slice(2, 4)}`;
 const toMin = (s) => Number(s.slice(0, 2)) * 60 + Number(s.slice(2, 4));
-const minToHM = (m) => `${pad2(Math.floor(m / 60) % 24)}:${pad2(m % 60)}`;
+// Dienstpläne sind immer in UTC (steht nicht im PDF). Planzeit = Minuten ab
+// 00:00 UTC des Plantags -> { date, time } in Wiener Zeit (inkl. Sommerzeit).
+const HOME_TZ = "Europe/Vienna";
+const homeFmt = new Intl.DateTimeFormat("en-GB", {
+  timeZone: HOME_TZ, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+});
+function planTime(dateISO, min) {
+  const [y, m, d] = dateISO.split("-").map(Number);
+  const p = {};
+  for (const x of homeFmt.formatToParts(new Date(Date.UTC(y, m - 1, d, 0, min)))) p[x.type] = x.value;
+  return { date: `${p.year}-${p.month}-${p.day}`, time: `${p.hour}:${p.minute}` };
+}
 
 // ---------------------------------------------------------------------
 //  PDF -> Textbausteine mit Position (Anzeige-Koordinaten, y nach unten)
@@ -47,7 +57,7 @@ export async function readPdfPages(arrayBuffer) {
 //  Textbausteine -> Dienstplan
 // ---------------------------------------------------------------------
 const DAY_RE = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)(\d{2})\b\s*/;
-const ACT_RE = /^(\S+)(?:\s+(\d{1,4}[A-Z]?))?(?:\s+R)?\s+([A-Z]{3})(?:\s+(\d{4}))?(?:\s+(\d{4}))?(?:\s+([A-Z]{3})\b)?(?:\s+(.*))?$/;
+const ACT_RE = /^(\S+)(?:\s+(\d{1,4}[A-Z]?))?(?:\s+R)?\s+([A-Z]{3})(?:\s+(\d{4})(?:\s?\+\d)?(?!\S))?(?:\s+(\d{4})(?:\s?\+\d)?(?!\S))?(?:\s+([A-Z]{3})\b)?(?:\s+(.*))?$/;
 const BRACKETS = /\[(?:DT|BT|DP|FDP)\s+[\d:]+\]/g;
 
 function bandLines(items, bandXs, headerY) {
@@ -161,9 +171,9 @@ export function parseDutyPlan(pages) {
 // ---------------------------------------------------------------------
 //  Dienstplan -> Kalender-Einträge (einer je Diensttag)
 // ---------------------------------------------------------------------
-const TRANSPORT = /^(TAXI|BUS|TRAIN|ZUG|LIMO|CAR|S\/U|C\/I|TSP)$/i;
+const TRANSPORT = /^(TAXI|BUS|TRAIN|ZUG|LIMO|CAR|S\/U|C\/I|C\/O|TSP)$/i;
 const GENERIC = /^(CBT|DT|DT_MEET|MEET\w*|SEMINAR|OFFICE)$/i;
-const SHORT = { CBT: "CBT", DT: "Office", DT_MEET: "Meeting", SEMINAR: "Seminar", CBT_GREF: "GREF-Test", TAXI: "Taxi", "S/U": "Check-in" };
+const SHORT = { CBT: "CBT", DT: "Office", DT_MEET: "Meeting", SEMINAR: "Seminar", CBT_GREF: "GREF-Test", TAXI: "Taxi", "S/U": "Check-in", "C/I": "Check-in", "C/O": "Check-out" };
 // Häufige Stationen -> Stadtname (sonst bleibt der IATA-Code stehen)
 const CITY = {
   VIE: "Wien", SZG: "Salzburg", GRZ: "Graz", INN: "Innsbruck", LNZ: "Linz", KLU: "Klagenfurt",
@@ -204,13 +214,16 @@ export function dutyPlanEntries(plan) {
     if (!timed.length) continue; // Off / Abwesenheit (z. B. Winterfreizeit): kein Eintrag
     // Beginn/Ende des Diensttags (über Mitternacht -> Folgetag)
     let s = Infinity, e = -Infinity, prev = null, offset = 0;
+    const abs = new Map(); // Aktivität -> [Beginn, Ende] in Minuten ab Plantag
     for (const a of timed) {
       let t1 = toMin(a.t1) + offset;
       if (prev != null && t1 < prev - 360) { offset += 1440; t1 += 1440; }
       let t2 = a.t2 ? toMin(a.t2) + offset : t1;
       if (t2 < t1) { t2 += 1440; offset += 1440; }
       s = Math.min(s, t1); e = Math.max(e, t2); prev = t2;
+      abs.set(a, [t1, t2]);
     }
+    const clock = (min) => planTime(d.date, min).time;
     const legs = timed.filter(isLeg);
     const mains = timed.filter((a) => !isLeg(a) && !TRANSPORT.test(a.code));
     const main = mains.slice().sort((a, b) => dur(b) - dur(a))[0] || null;
@@ -231,9 +244,10 @@ export function dutyPlanEntries(plan) {
     const location = hotel ? hotel.name : away ? stationName(away) : "";
 
     const lines = timed.map((a) => {
-      const when = a.t2 ? `${hhmm(a.t1)}–${hhmm(a.t2)}` : hhmm(a.t1);
+      const [t1, t2] = abs.get(a);
+      const when = a.t2 ? `${clock(t1)}–${clock(t2)}` : clock(t1);
       if (isLeg(a)) return `${when}  ${legName(a)} ${a.dep} → ${a.arr}`;
-      if (/^S\/U$/i.test(a.code)) return `${when}  Check-in ${a.dep}`;
+      if (/^(S\/U|C\/[IO])$/i.test(a.code)) return `${when}  ${SHORT[a.code.toUpperCase()]} ${a.dep}`;
       if (/^TAXI$/i.test(a.code)) return `${when}  Taxi ${a.dep}${a.arr && a.arr !== a.dep ? " → " + a.arr : ""}`;
       const name = label(a.code);
       return `${when}  ${name}${name !== a.code ? ` (${a.code})` : ""}${a.details.length ? ` – ${a.details.join(" ")}` : ""}`;
@@ -244,9 +258,9 @@ export function dutyPlanEntries(plan) {
     const dt = e - s;
     lines.push(`Dienstzeit ${Math.floor(dt / 60)}:${pad2(dt % 60)} · Eurowings-Dienstplan`);
 
-    const endDate = e >= 1440 ? toISODate(addDays(parseISODate(d.date), Math.floor(e / 1440))) : d.date;
+    const from = planTime(d.date, s), to = planTime(d.date, e);
     out.push({
-      uid: `netline:${d.date}`, title, date: d.date, endDate, start: minToHM(s), end: minToHM(e % 1440), allDay: false,
+      uid: `netline:${d.date}`, title, date: from.date, endDate: to.date, start: from.time, end: to.time, allDay: false,
       location, description: lines.join("\n"), dutyMin: dt, icon: main ? activityIcon(main.code) : legs.length ? "✈️" : "🛩️",
       cancelled: false, recurring: false,
     });

@@ -169,11 +169,6 @@ export function addDays(d, n) {
   r.setDate(r.getDate() + n);
   return r;
 }
-export function addMonths(d, n) {
-  const r = new Date(d);
-  r.setMonth(r.getMonth() + n);
-  return r;
-}
 export function startOfWeek(d) {
   // Woche beginnt Montag
   const r = new Date(d);
@@ -317,6 +312,16 @@ export function expandOccurrences(ev, rangeStartISO, rangeEndISO) {
   const FREQ_UNIT = { daily: "day", weekly: "week", monthly: "month", yearly: "year" };
   let unit = rec.freq === "custom" ? (rec.unit || "day") : (FREQ_UNIT[rec.freq] || "day");
 
+  // Monate/Jahre immer vom Startdatum aus rechnen und am Monatsende kappen
+  // (31.1. -> 28.2. -> 31.3.). Schrittweises Weiterzählen würde in den
+  // Folgemonat rutschen und dort bleiben (31.1. -> 3.3. -> 3.4. …).
+  const byMonth = unit === "month" || unit === "year";
+  const monthStep = (unit === "year" ? 12 : 1) * interval;
+  const monthDate = (k) => {
+    const y = base.getFullYear(), m = base.getMonth() + k * monthStep;
+    return new Date(y, m, Math.min(base.getDate(), new Date(y, m + 1, 0).getDate()));
+  };
+  let k = 0;
   let d = new Date(base);
   // Vorspulen bis kurz vor den Zeitraum: sonst zählt die Schleife bei lange
   // zurückliegenden Startdaten Tag für Tag hoch und bricht an der Obergrenze ab
@@ -326,16 +331,14 @@ export function expandOccurrences(ev, rangeStartISO, rangeEndISO) {
     let steps = 0;
     if (unit === "day") steps = Math.floor((rs - d) / 86400000 / interval);
     else if (unit === "week") steps = Math.floor((rs - d) / (7 * 86400000) / interval);
-    else if (unit === "month" || unit === "year") {
-      const perStep = (unit === "year" ? 12 : 1) * interval;
+    else if (byMonth) {
       const months = (rs.getFullYear() - d.getFullYear()) * 12 + (rs.getMonth() - d.getMonth());
-      steps = Math.floor(months / perStep);
+      steps = Math.floor(months / monthStep);
     }
     if (steps > 0) {
       if (unit === "day") d = addDays(d, steps * interval);
       else if (unit === "week") d = addDays(d, steps * 7 * interval);
-      else if (unit === "month") d = addMonths(d, steps * interval);
-      else if (unit === "year") d = addMonths(d, steps * 12 * interval);
+      else if (byMonth) { k = steps; d = monthDate(k); }
     }
   }
   let safety = 0;
@@ -345,8 +348,7 @@ export function expandOccurrences(ev, rangeStartISO, rangeEndISO) {
     if (within(d)) out.push(toISODate(d));
     if (unit === "day") d = addDays(d, interval);
     else if (unit === "week") d = addDays(d, 7 * interval);
-    else if (unit === "month") d = addMonths(d, interval);
-    else if (unit === "year") d = addMonths(d, 12 * interval);
+    else if (byMonth) d = monthDate(++k);
     else d = addDays(d, interval);
     if (past(d)) break;
   }
@@ -410,39 +412,30 @@ function blocksTime(ev) {
   return !!ev && !ev.allDay;
 }
 
-export function findConflicts(candidate, events) {
-  if (!blocksTime(candidate)) return [];
-  const cs = timeToMin(candidate.start);
-  const ce = timeToMin(candidate.end);
-  if (ce <= cs) return [];
-  const conflicts = [];
-  // betrachte 1 Jahr um den Termin (deckt Wiederholungen ab)
-  const rs = candidate.date;
-  const re = toISODate(addDays(parseISODate(candidate.date), 1));
-  for (const ev of events) {
-    if (ev.id === candidate.id) continue;
-    if (!blocksTime(ev)) continue;
-    const dates = expandOccurrences(ev, rs, re);
-    if (!dates.includes(candidate.date)) continue;
-    const es = timeToMin(ev.start), ee = timeToMin(ev.end);
-    if (cs < ee && es < ce) conflicts.push(ev);
-  }
-  return conflicts;
+// Belegte Zeiten eines Vorkommens als [von, bis] in Minuten ab Tag 0.
+// Über Mitternacht (Ende vor Beginn) läuft durch; mehrtägig mit Tageszeiten
+// (z. B. Kurs 30.–31. 08:00–16:00) belegt jeden Tag nur diese Stunden.
+function busyBlocks(ev, day0) {
+  const span = eventSpanDays(ev), s = timeToMin(ev.start), e = timeToMin(ev.end), off = day0 * 1440;
+  if (span > 1 && e > s) return Array.from({ length: span }, (_, i) => [off + i * 1440 + s, off + i * 1440 + e]);
+  const end = (span - 1) * 1440 + e;
+  return end > s ? [[off + s, off + end]] : [];
 }
 
-// Liefert ein Set der IDs, die sich mit mind. einem anderen Termin in der
-// Liste zeitlich überschneiden (gleiche Liste = gleicher Tag erwartet).
-export function dayConflictSet(items) {
-  const set = new Set();
-  const timed = items.filter(blocksTime);
-  for (let i = 0; i < timed.length; i++) {
-    const a = timed[i], as = timeToMin(a.start), ae = Math.max(timeToMin(a.end), as + 1);
-    for (let j = i + 1; j < timed.length; j++) {
-      const b = timed[j], bs = timeToMin(b.start), be = Math.max(timeToMin(b.end), bs + 1);
-      if (as < be && bs < ae) { set.add(a.id); set.add(b.id); }
-    }
-  }
-  return set;
+export function findConflicts(candidate, events) {
+  if (!blocksTime(candidate) || !candidate.date) return [];
+  const mine = busyBlocks(candidate, 0);
+  if (!mine.length) return [];
+  const day0 = parseISODate(candidate.date);
+  const lastISO = toISODate(addDays(day0, eventSpanDays(candidate) - 1));
+  return events.filter((ev) => {
+    if (ev.id === candidate.id || !blocksTime(ev)) return false;
+    // auch Termine finden, die vorher begonnen haben und noch laufen
+    const fromISO = toISODate(addDays(day0, 1 - eventSpanDays(ev)));
+    return expandOccurrences(ev, fromISO, lastISO).some((iso) =>
+      busyBlocks(ev, Math.round((parseISODate(iso) - day0) / 86400000))
+        .some(([es, ee]) => mine.some(([cs, ce]) => cs < ee && es < ce)));
+  });
 }
 
 // =====================================================================
@@ -510,13 +503,22 @@ function icsFold(line) {
   if (cur) out.push(cur);
   return out.join("\r\n");
 }
-function rrule(rec) {
+function rrule(rec, dateISO) {
   if (!rec || rec.freq === "none" || !rec.freq) return null;
   const map = { daily: "DAILY", weekly: "WEEKLY", monthly: "MONTHLY", yearly: "YEARLY" };
   let freq = map[rec.freq];
   if (rec.freq === "custom") freq = { day: "DAILY", week: "WEEKLY", month: "MONTHLY", year: "YEARLY" }[rec.unit || "day"];
   if (!freq) return null;
   let r = `FREQ=${freq};INTERVAL=${Math.max(1, Number(rec.interval) || 1)}`;
+  // 29.–31.: andere Kalender ließen kurze Monate sonst aus -> letzter möglicher Tag
+  const day = dateISO ? Number(dateISO.slice(8, 10)) : 0, mon = dateISO ? Number(dateISO.slice(5, 7)) : 0;
+  if ((freq === "MONTHLY" && day > 28) || (freq === "YEARLY" && mon === 2 && day === 29)) {
+    if (freq === "YEARLY") r += ";BYMONTH=2";
+    r += `;BYMONTHDAY=${Array.from({ length: day - 27 }, (_, i) => 28 + i).join(",")};BYSETPOS=-1`;
+  }
+  if (freq === "WEEKLY" && rec.weekdays && rec.weekdays.length) {
+    r += `;BYDAY=${rec.weekdays.slice().sort().map((w) => ["MO", "TU", "WE", "TH", "FR", "SA", "SU"][w]).join(",")}`;
+  }
   if (rec.count) r += `;COUNT=${Number(rec.count)}`;
   else if (rec.until) r += `;UNTIL=${rec.until.replace(/-/g, "")}T235959`;
   return r;
@@ -547,7 +549,7 @@ export function buildICS(events, typeName, areaName, userName) {
       lines.push(`DTSTART:${icsDate(ev.date, ev.start)}`);
       lines.push(`DTEND:${icsDate(lastDayISO, ev.end || ev.start)}`);
     }
-    const r = rrule(ev.recurrence);
+    const r = rrule(ev.recurrence, ev.date);
     if (r) lines.push(`RRULE:${r}`);
     lines.push(`SUMMARY:${icsEscape(ev.title)}`);
     const descParts = [];
@@ -698,8 +700,10 @@ export function parseQuickEvent(text, baseISO = todayISO()) {
       if (d >= 1 && d <= 31 && mo >= 1 && mo <= 12) {
         let cand = new Date(y, mo - 1, d);
         if (!m[3] && cand < base) cand = new Date(y + 1, mo - 1, d); // ohne Jahr: nächstes Vorkommen
-        date = toISODate(cand);
-        s = s.replace(m[0], " ");
+        if (cand.getMonth() === mo - 1) { // „31.4." gibt es nicht -> nicht raten
+          date = toISODate(cand);
+          s = s.replace(m[0], " ");
+        }
       }
     }
   }
@@ -736,7 +740,7 @@ export function parseQuickEvent(text, baseISO = todayISO()) {
   }
   if (!date && !start) return null;
   if (start && !end) end = minToTime(Math.min(timeToMin(start) + 60, 23 * 60 + 59));
-  const title = s.replace(/\s+(am|um|von)\s*$/i, " ").replace(/\s{2,}/g, " ").replace(/\s+([,;])/g, "$1").trim().replace(/[,;]$/, "").trim();
+  const title = s.replace(/\s+(am|um|von|ab)\s*$/i, " ").replace(/\s{2,}/g, " ").replace(/\s+([,;])/g, "$1").trim().replace(/[,;]$/, "").trim();
   return { title, date, start, end };
 }
 

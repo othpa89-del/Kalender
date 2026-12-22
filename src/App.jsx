@@ -10,7 +10,7 @@ import {
   DEFAULT_USERS, DEFAULT_AREAS, DEFAULT_EVENT_TYPES, QUICK_TEMPLATES, DEFAULT_SHOP_FAVS, DEFAULT_SHOP_STORES, REMINDER_OPTIONS,
   PRIORITIES, theme, uid, local, WEEKDAYS, WEEKDAYS_LONG,
   todayISO, toISODate, parseISODate, addDays, startOfWeek, monthGrid, isoWeek,
-  MONTHS, occurrencesInRange, buildICS, downloadFile, timeToMin, minToTime,
+  MONTHS, occurrencesInRange, expandOccurrences, buildICS, downloadFile, timeToMin, minToTime,
   toggleTaskState, birthdayEvents, workCategoryOf, deadlineStatus, deadlineCat, bdayNext, bdayKind, fmtDateDE,
 } from "./cal/data.js";
 import {
@@ -77,6 +77,16 @@ function persistDiff(prefix, prev, next) {
     prevById.delete(x.id);
   }
   for (const id of prevById.keys()) { try { window.storage.delete(prefix + id); } catch {} }
+}
+
+// Eine Sammeländerung (prev -> next) zurücknehmen, ohne anderes anzutasten, das
+// seither dazugekommen ist (z. B. gerade vom zweiten Gerät synchronisiert).
+function revertChanges(prev, next, current) {
+  const before = new Map(prev.map((x) => [x.id, x])), after = new Map(next.map((x) => [x.id, x]));
+  const kept = current.filter((x) => before.has(x.id) || !after.has(x.id))
+    .map((x) => (before.has(x.id) && after.has(x.id) && before.get(x.id) !== after.get(x.id) ? before.get(x.id) : x));
+  const have = new Set(kept.map((x) => x.id));
+  return [...kept, ...prev.filter((x) => !after.has(x.id) && !have.has(x.id))];
 }
 
 function blankEvent(ctx) {
@@ -641,10 +651,13 @@ export default function App({ onSignOut }) {
     const where = tab === "kalender" && isWork && !calWork ? " – steht im Arbeit-Kalender."
       : tab === "arbeit" && !isWork ? " – ohne Arbeits-Icon im normalen Kalender." : ".";
     if (draft.id == null) {
-      next = [...events, { ...draft, id: uid("ev"), createdAt: Date.now(), updatedAt: Date.now() }];
+      next = [...eventsRef.current, { ...draft, id: uid("ev"), createdAt: Date.now(), updatedAt: Date.now() }];
       flash("Termin erstellt" + where);
     } else {
-      next = events.map((x) => (x.id === draft.id ? { ...draft, updatedAt: Date.now() } : x));
+      const saved = { ...draft, updatedAt: Date.now() };
+      // Inzwischen am anderen Gerät gelöscht? Dann wieder anlegen statt still verwerfen.
+      next = eventsRef.current.some((x) => x.id === draft.id)
+        ? eventsRef.current.map((x) => (x.id === draft.id ? saved : x)) : [...eventsRef.current, saved];
       flash("Termin gespeichert" + where);
     }
     persist.events(next);
@@ -1089,8 +1102,8 @@ export default function App({ onSignOut }) {
             const parts = [n.neu && `${n.neu} neu`, n.geaendert && `${n.geaendert} aktualisiert`, n.entfaellt && `${n.entfaellt} entfernt`,
               nChecks && `${nChecks} ${nChecks === 1 ? "Frist" : "Fristen"}`].filter(Boolean);
             showUndo(`Dienstplan: ${parts.join(", ") || "keine Änderungen"}`, () => {
-              persist.events(prev);
-              if (nextDl) persist.deadlines(prevDl);
+              persist.events(revertChanges(prev, next, eventsRef.current));
+              if (nextDl) persist.deadlines(revertChanges(prevDl, nextDl, deadlinesRef.current));
             });
           }} />
       )}
@@ -1150,14 +1163,17 @@ function SearchSheet({ t, ctx, data, onClose, onOpen }) {
   const [q, setQ] = useState("");
   const s = q.trim().toLowerCase();
   const hay = (...parts) => parts.filter(Boolean).join(" ").toLowerCase();
+  const today = todayISO(), yearOn = toISODate(addDays(parseISODate(today), 366));
   const results = !s ? [] : [
     ...data.events.filter((x) => hay(x.title, x.description, x.location, x.address, x.notes).includes(s))
       .map((x) => {
-        const d = x.date ? parseISODate(x.date) : null;
+        // Serien: nächstes Vorkommen, sonst stünde ein laufender Termin unter „Vergangene"
+        const iso = (x.date && x.recurrence && x.recurrence.freq !== "none" && expandOccurrences(x, today, yearOn)[0]) || x.date;
+        const d = iso ? parseISODate(iso) : null;
         return {
-          kind: "event", item: x, ts: x.date ? new Date(`${x.date}T${x.start || "00:00"}`).getTime() : 0, title: x.title, who: x.creatorId,
+          kind: "event", item: x, ts: iso ? new Date(`${iso}T${x.start || "00:00"}`).getTime() : 0, title: x.title, who: x.creatorId,
           icon: x.icon || ctx.typeById(x.typeId)?.icon || "📅", label: "Termin",
-          sub: d ? `${WEEKDAYS[(d.getDay() + 6) % 7]} ${dm(x.date)}${d.getFullYear()}${x.allDay ? "" : " · " + x.start}` : "",
+          sub: d ? `${WEEKDAYS[(d.getDay() + 6) % 7]} ${dm(iso)}${d.getFullYear()}${x.allDay ? "" : " · " + x.start}` : "",
         };
       }),
     ...data.tasks.filter((x) => hay(x.title, x.description).includes(s))
